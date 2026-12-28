@@ -1,9 +1,8 @@
-version: "3.8"
-
 services:
   postgres:
-    image: postgres:16
+    image: pgvector/pgvector:pg16
     container_name: postgres_ai_rag
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ai_rag
       POSTGRES_USER: ai_rag_user
@@ -12,9 +11,12 @@ services:
       - "5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
-    options:
-      - "postgres=pgvector"
-      - "postgres=pg_trgm"
+      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/01-extensions.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ai_rag_user -d ai_rag"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 volumes:
   pg_data:

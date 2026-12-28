@@ -9,10 +9,7 @@ import { z } from "zod";
 
 const envSchema = z.object({
   // Database configuration
-  DATABASE_URL: z
-    .string()
-    .url()
-    .default("postgresql://ai_rag_user:ai_rag_pass@localhost:5432/ai_rag"),
+  DATABASE_URL: z.string().url(),
 
   // LLM Gateway configuration
   LLM_PROVIDER: z.enum(["ollama", "openai", "anthropic"]).default("ollama"),

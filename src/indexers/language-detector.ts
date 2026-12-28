@@ -1,11 +1,12 @@
 /**
  * Language Detector Module
- * - Detects programming language from file extension, shebang, and content analysis
- * - Handles monorepo path aliases (@/*, @/*
- * - Maps to framework categories (Express, React, Next.js, etc.)
+ * - Detects programming/markup/data language from extension, filename, shebang, and imports
+ * - Separates language (javascript/typescript/tsx/json/sql/...) from framework (express/react/...)
+ * - Uses FrameworkDetector's shared pattern analysis (works for JS, TS, JSX, and TSX)
  */
 
 import * as path from "path";
+import { detectFrameworkMatches } from "./framework-detector";
 
 export type DetectedLanguage =
   | "javascript"
@@ -20,105 +21,128 @@ export type DetectedLanguage =
   | "go"
   | "java"
   | "rust"
+  | "json"
+  | "yaml"
+  | "sql"
+  | "markdown"
+  | "prisma"
+  | "dockerfile"
+  | "env"
+  | "css"
+  | "html"
   | "unknown";
 
 export interface LanguageResult {
   language: DetectedLanguage;
   confidence: number;
   framework: string | null;
-  detectionMethod: "extension" | "shebang" | "content" | "import-analysis";
+  detectionMethod:
+    "extension" | "filename" | "shebang" | "content" | "import-analysis";
 }
+
+const EXTENSION_MAP: Record<string, DetectedLanguage> = {
+  ".js": "javascript",
+  ".mjs": "javascript",
+  ".cjs": "javascript",
+  ".jsx": "jsx",
+  ".ts": "typescript",
+  ".mts": "typescript",
+  ".cts": "typescript",
+  ".tsx": "tsx",
+  ".json": "json",
+  ".yaml": "yaml",
+  ".yml": "yaml",
+  ".sql": "sql",
+  ".prisma": "prisma",
+  ".md": "markdown",
+  ".mdx": "markdown",
+  ".markdown": "markdown",
+  ".py": "python",
+  ".go": "go",
+  ".java": "java",
+  ".rs": "rust",
+  ".css": "css",
+  ".html": "html",
+};
+
+const FRAMEWORK_LANGUAGES = new Set<DetectedLanguage>([
+  "javascript",
+  "typescript",
+  "jsx",
+  "tsx",
+  "express",
+  "react",
+  "nextjs",
+  "node",
+]);
 
 export class LanguageDetector {
   /**
-   * Detect language from file path and content
+   * Detect language from file path and content.
    */
   detectLanguage(filePath: string, content: string): LanguageResult {
-    const ext = path.extname(filePath).toLowerCase();
+    const basename = path.basename(filePath);
+    const lowerBase = basename.toLowerCase();
 
-    // Shebang detection
-    if (content.startsWith("#!")) {
-      if (content.includes("node"))
-        return {
-          language: "javascript",
-          confidence: 0.9,
-          framework: null,
-          detectionMethod: "shebang",
-        };
-      if (content.includes("python"))
-        return {
-          language: "python",
-          confidence: 0.9,
-          framework: null,
-          detectionMethod: "shebang",
-        };
-      if (content.includes("python3"))
-        return {
-          language: "python",
-          confidence: 0.9,
-          framework: null,
-          detectionMethod: "shebang",
-        };
+    if (
+      lowerBase === "dockerfile" ||
+      lowerBase.startsWith("dockerfile.") ||
+      lowerBase === ".env.example" ||
+      lowerBase === ".env.sample" ||
+      lowerBase === ".env.template"
+    ) {
+      return {
+        language: lowerBase.startsWith("dockerfile") ? "dockerfile" : "env",
+        confidence: 0.99,
+        framework: null,
+        detectionMethod: "filename",
+      };
     }
 
-    // Extension-based detection
-    const extensionMap: Record<
-      string,
-      { language: DetectedLanguage; framework: string | null }
-    > = {
-      ".js": { language: "javascript", framework: null },
-      ".mjs": { language: "javascript", framework: null },
-      ".cjs": { language: "javascript", framework: null },
-      ".ts": { language: "typescript", framework: null },
-      ".tsx": { language: "tsx", framework: null },
-      ".jsx": { language: "jsx", framework: null },
-      ".json": { language: "javascript", framework: null },
-      ".yaml": { language: "javascript", framework: "config" },
-      ".yml": { language: "javascript", framework: "config" },
-      ".py": { language: "python", framework: null },
-      ".go": { language: "go", framework: null },
-      ".java": { language: "java", framework: null },
-      ".rs": { language: "rust", framework: null },
-    };
+    // Shebang on first line only
+    if (content.startsWith("#!")) {
+      const firstLine = content.split("\n", 1)[0];
+      if (firstLine.includes("node")) {
+        return {
+          language: "javascript",
+          confidence: 0.99,
+          framework: this.detectFramework(content, "javascript"),
+          detectionMethod: "shebang",
+        };
+      }
+      if (firstLine.includes("python")) {
+        return {
+          language: "python",
+          confidence: 0.99,
+          framework: null,
+          detectionMethod: "shebang",
+        };
+      }
+    }
 
-    if (extensionMap[ext] !== undefined) {
+    const ext = path.extname(basename).toLowerCase();
+    const mapped = EXTENSION_MAP[ext];
+    if (mapped) {
+      const framework =
+        FRAMEWORK_LANGUAGES.has(mapped) || mapped === "prisma"
+          ? this.detectFramework(content, mapped)
+          : null;
       return {
-        language: extensionMap[ext].language,
+        language: mapped,
         confidence: 0.95,
-        framework: extensionMap[ext].framework,
+        framework,
         detectionMethod: "extension",
       };
     }
 
-    // Content-based detection for Express, React, Next.js
-    if (
-      content.includes("express") ||
-      content.includes("app.get") ||
-      content.includes("router.get")
-    ) {
+    // Content / import-analysis fallback for extensionless or unknown files
+    const matches = detectFrameworkMatches(filePath, content);
+    if (matches.length > 0) {
       return {
         language: "javascript",
         confidence: 0.8,
-        framework: "express",
-        detectionMethod: "content",
-      };
-    }
-
-    if (content.includes("react") || content.includes("from react")) {
-      return {
-        language: "javascript",
-        confidence: 0.8,
-        framework: "react",
-        detectionMethod: "content",
-      };
-    }
-
-    if (content.includes("next") || content.includes("getStaticProps")) {
-      return {
-        language: "javascript",
-        confidence: 0.8,
-        framework: "nextjs",
-        detectionMethod: "content",
+        framework: matches[0].framework,
+        detectionMethod: "import-analysis",
       };
     }
 
@@ -131,26 +155,27 @@ export class LanguageDetector {
   }
 
   /**
-   * Detect framework from imports and patterns
+   * Detect framework from imports and patterns for JS/TS/JSX/TSX files.
    */
   detectFramework(content: string, language: DetectedLanguage): string | null {
-    if (language !== "javascript" && language !== "typescript") return null;
-
-    // Express patterns
-    if (content.includes("express.router") || content.includes("app.get")) {
-      return "express";
+    if (
+      language !== "prisma" &&
+      !FRAMEWORK_LANGUAGES.has(language) &&
+      language !== "unknown"
+    ) {
+      return null;
     }
-
-    // React patterns
-    if (content.includes("react") || content.includes("from react")) {
-      return "react";
-    }
-
-    // Next.js patterns
-    if (content.includes("next") || content.includes("getStaticProps")) {
-      return "nextjs";
-    }
-
-    return null;
+    const hintExt =
+      language === "typescript"
+        ? "ts"
+        : language === "tsx"
+          ? "tsx"
+          : language === "jsx"
+            ? "jsx"
+            : language === "prisma"
+              ? "prisma"
+              : "js";
+    const matches = detectFrameworkMatches(`file.${hintExt}`, content);
+    return matches.length > 0 ? matches[0].framework : null;
   }
 }
