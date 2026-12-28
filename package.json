@@ -1,0 +1,40 @@
+{
+  "name": "ai-rag",
+  "version": "1.0.0",
+  "description": "Production-Ready Hybrid GraphRAG + Agentic RAG System",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc",
+    "test": "vitest run",
+    "lint": "eslint",
+    "migrate": "drizzle-kit generate && drizzle-kit push",
+    "db:setup": "node setup-db.js"
+  },
+  "keywords": [
+    "rag",
+    "graphrag",
+    "agentic-rag",
+    "postgresql",
+    "pgvector",
+    "typescript"
+  ],
+  "author": "Ai-Rag Team",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "dotenv": "^18.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.0",
+    "@types/node": "^22.20.8",
+    "drizzle-kit": "^0.30.0",
+    "drizzle-orm": "^0.35.0",
+    "eslint": "^10.0.0",
+    "pg": "^8.23.1",
+    "tsx": "^4.15.0",
+    "typescript": "^5.5.0",
+    "vitest": "^2.0.0"
+  }
+}
