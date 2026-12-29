@@ -9,6 +9,14 @@
  *   - index_project
  *   - search_code
  *   - get_file
+ *   - get_symbol
+ *   - find_callers
+ *   - find_callees
+ *   - find_dependencies
+ *   - find_dependents
+ *   - trace_api_route
+ *   - find_related_tests
+ *   - analyze_change_impact
  */
 
 import express from "express";
@@ -43,7 +51,7 @@ function toolError(message: string) {
   };
 }
 
-function createMcpServer(deps: McpDependencies): McpServer {
+export function createMcpServer(deps: McpDependencies): McpServer {
   const server = new McpServer({ name: "ai-rag", version: "0.1.0" });
 
   server.registerTool(

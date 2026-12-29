@@ -25,8 +25,6 @@ import {
 } from "../config/projects";
 import { resolveModelProfile } from "../context/model-profiles";
 import { createMcpHandler } from "./mcp-server";
-import { ProjectResolver } from "../services/project-resolver.service";
-import { FileReaderService } from "../services/file-reader.service";
 
 // ---------------------------------------------------------------------------
 // Database pool setup using pg (not neon)
@@ -392,106 +390,6 @@ app.get("/api/jobs/:id", (req: Request, res: Response) => {
  * MCP endpoints are mounted under /mcp
  * All tools are scoped by repo_id / project_path
  */
-
-// List available projects
-app.get("/mcp/list_projects", async (req: Request, res: Response) => {
-  try {
-    const { config } = loadProjectsConfig();
-    const projects = getProjects(config).map((p: any) => ({
-      repoId: p.repoId,
-      rootPath: p.rootPath,
-      branch: p.branch,
-    }));
-    res.json({ success: true, data: { projects, total: projects.length } });
-  } catch (error) {
-    console.error("MCP list_projects error:", error);
-    res.status(500).json({ success: false, error: "Failed to list projects" });
-  }
-});
-
-// Index a project via MCP
-app.post("/mcp/index_project", async (req: Request, res: Response) => {
-  const { repoId, path: explicitPath } = req.body || {};
-
-  try {
-    const project = explicitPath
-      ? createAdHocProject({ rootPath: explicitPath, repoId })
-      : new ProjectResolver().resolve(repoId);
-
-    // Start indexing pipeline in the background
-    void runIndexingPipeline(project).catch((error) => {
-      console.error(`Indexing pipeline failed for ${project.repoId}:`, error);
-    });
-    res.json({
-      success: true,
-      data: { repoId: project.repoId, status: "indexing_started" },
-    });
-  } catch (error) {
-    console.error("MCP index_project error:", error);
-    res.status(500).json({
-      success: false,
-      error: "Indexing failed",
-      details: (error as Error).message,
-    });
-  }
-});
-
-// Search code via MCP
-app.post("/mcp/search_code", async (req: Request, res: Response) => {
-  const { query, repoId, topK = 10 } = req.body || {};
-
-  if (!query) {
-    return res
-      .status(400)
-      .json({ success: false, error: "Missing 'query' in request body" });
-  }
-
-  try {
-    const project = new ProjectResolver().resolve(repoId);
-    await ensureEnginesInitialized();
-    const results =
-      (await retrievalEngine?.hybridSearch(query, project.repoId, topK)) || [];
-    res.json({
-      success: true,
-      data: { query, results, total: results.length, configuration: "hybrid" },
-    });
-  } catch (error) {
-    console.error("MCP search_code error:", error);
-    res.status(500).json({
-      success: false,
-      error: "Search failed",
-      details: (error as Error).message,
-    });
-  }
-});
-
-// Get file via MCP
-app.post("/mcp/get_file", async (req: Request, res: Response) => {
-  const { repoId, filePath, lineStart, lineEnd } = req.body || {};
-
-  if (!filePath) {
-    return res
-      .status(400)
-      .json({ success: false, error: "Missing 'filePath' in request body" });
-  }
-
-  try {
-    const data = new FileReaderService().read({
-      repoId,
-      filePath,
-      lineStart,
-      lineEnd,
-    });
-    res.json({ success: true, data });
-  } catch (error) {
-    console.error("MCP get_file error:", error);
-    res.status(500).json({
-      success: false,
-      error: "Failed to get file",
-      details: (error as Error).message,
-    });
-  }
-});
 
 // MCP Streamable HTTP endpoint (JSON-RPC over POST /mcp)
 app.all(
