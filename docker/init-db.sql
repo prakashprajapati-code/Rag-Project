@@ -77,3 +77,56 @@ CREATE INDEX IF NOT EXISTS idx_chunks_db_lookup
 
 CREATE INDEX IF NOT EXISTS idx_chunks_config_lookup
   ON chunks (repo_id, branch, config_key);
+
+CREATE TABLE IF NOT EXISTS indexed_files (
+  repo_id text NOT NULL,
+  branch text NOT NULL DEFAULT 'main',
+  file_path text NOT NULL,
+  content_hash text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (repo_id, branch, file_path)
+);
+
+CREATE TABLE IF NOT EXISTS graph_nodes (
+  id text PRIMARY KEY,
+  repo_id text NOT NULL,
+  branch text NOT NULL DEFAULT 'main',
+  node_type text NOT NULL,
+  name text NOT NULL,
+  file_path text,
+  symbol_name text,
+  line_start integer,
+  line_end integer,
+  metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_graph_nodes_repo_type
+  ON graph_nodes (repo_id, branch, node_type, name);
+
+CREATE INDEX IF NOT EXISTS idx_graph_nodes_file
+  ON graph_nodes (repo_id, branch, file_path);
+
+CREATE TABLE IF NOT EXISTS graph_edges (
+  id text PRIMARY KEY,
+  repo_id text NOT NULL,
+  branch text NOT NULL DEFAULT 'main',
+  source_id text NOT NULL,
+  target_id text NOT NULL,
+  edge_type text NOT NULL,
+  file_path text,
+  metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (repo_id, branch, source_id, target_id, edge_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_graph_edges_source
+  ON graph_edges (repo_id, branch, source_id, edge_type);
+
+CREATE INDEX IF NOT EXISTS idx_graph_edges_target
+  ON graph_edges (repo_id, branch, target_id, edge_type);
+
+CREATE INDEX IF NOT EXISTS idx_graph_edges_file
+  ON graph_edges (repo_id, branch, file_path);

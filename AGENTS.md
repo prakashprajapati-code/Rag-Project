@@ -1,5 +1,17 @@
 # Strict Rules for `plan.md`
 
+## Architecture & Code Structure
+
+- **Class-Based Design:** Always organize business logic, services, and data models into classes rather than standalone functions.
+- **Single Responsibility:** Keep each class focused on one domain (e.g., `UserService`, `PaymentProcessor`).
+- **Base Classes:** Extend from core base classes in `src/core/` (such as `BaseService` or `BaseController`) instead of building from scratch.
+
+## DRY & No Duplicate Code
+
+- **Search Before Writing:** Before creating a new helper, method, or class, search `src/utils/` and `src/services/` for existing logic.
+- **Extract Shared Logic:** If the same logic or validation appears in more than one place, extract it into a shared utility method or parent class.
+- **Strict Reuse:** Never copy-paste blocks of code across files; import and reuse existing classes or methods instead.
+
 ## Permission Policy: `plan.md` is Read-Only (Checkbox Tick Only)
 
 You do **NOT** have permission to edit, rewrite, reorganize, or modify `plan.md` in any way **except** ticking completed checkboxes.

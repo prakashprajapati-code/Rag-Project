@@ -18,7 +18,8 @@
     "audit": "npm audit --omit=dev",
     "prepare": "husky",
     "migrate": "drizzle-kit generate && drizzle-kit push",
-    "db:setup": "node setup-db.js"
+    "db:setup": "node setup-db.js",
+    "index:all": "tsx src/indexers/pipeline.ts"
   },
   "keywords": [
     "rag",
@@ -33,7 +34,7 @@
   "type": "commonjs",
   "dependencies": {
     "dotenv": "^18.0.0",
-    "drizzle-orm": "^0.35.0",
+    "drizzle-orm": "0.38.4",
     "ignore": "^7.0.18",
     "js-tiktoken": "^1.0.21",
     "pg": "^8.23.1",

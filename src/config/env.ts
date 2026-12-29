@@ -14,8 +14,10 @@ const envSchema = z.object({
   // LLM Gateway configuration
   LLM_PROVIDER: z.enum(["ollama", "openai", "anthropic"]).default("ollama"),
   OLLAMA_BASE_URL: z.string().url().default("http://localhost:11434"),
-  OLLAMA_MODEL: z.string().default("qwen3:0.6b"),
+  OLLAMA_MODEL: z.string().default("qwen3.5:4b"),
+  LLM_MODEL_PROFILE: z.string().default("qwen3.5-4b"),
   OLLAMA_TIMEOUT_SECONDS: z.coerce.number().default(60),
+  PROJECTS_CONFIG_PATH: z.string().optional(),
 
   // Embedding provider configuration
   EMBEDDING_PROVIDER: z
@@ -47,7 +49,10 @@ export const DATABASE_URL: string = EnvConfig.DATABASE_URL;
 export const LLM_PROVIDER: string = EnvConfig.LLM_PROVIDER;
 export const OLLAMA_BASE_URL: string = EnvConfig.OLLAMA_BASE_URL;
 export const OLLAMA_MODEL: string = EnvConfig.OLLAMA_MODEL;
+export const LLM_MODEL_PROFILE: string = EnvConfig.LLM_MODEL_PROFILE;
 export const OLLAMA_TIMEOUT_SECONDS: number = EnvConfig.OLLAMA_TIMEOUT_SECONDS;
+export const PROJECTS_CONFIG_PATH: string | undefined =
+  EnvConfig.PROJECTS_CONFIG_PATH;
 export const EMBEDDING_PROVIDER: string = EnvConfig.EMBEDDING_PROVIDER;
 export const OLLAMA_EMBED_MODEL: string = EnvConfig.OLLAMA_EMBED_MODEL;
 export const HUGGINGFACE_API_TOKEN: string | undefined =

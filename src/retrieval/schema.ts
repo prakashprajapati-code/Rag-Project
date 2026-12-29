@@ -85,6 +85,15 @@ CREATE INDEX IF NOT EXISTS idx_chunks_db_lookup
 
 CREATE INDEX IF NOT EXISTS idx_chunks_config_lookup
   ON chunks (repo_id, branch, config_key);
+
+CREATE TABLE IF NOT EXISTS indexed_files (
+  repo_id text NOT NULL,
+  branch text NOT NULL DEFAULT 'main',
+  file_path text NOT NULL,
+  content_hash text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (repo_id, branch, file_path)
+);
 `;
 
 export interface SchemaQueryClient {

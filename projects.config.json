@@ -1,0 +1,11 @@
+{
+  "projects": [
+    {
+      "repoId": "express-project",
+      "rootPath": "/home/naarvee/projects/shopdot-V1-V2/Shopdot-V2/shopdotapp-backend-V2",
+      "branch": "main",
+      "autoIndexOnBoot": true,
+      "excludePatterns": []
+    }
+  ]
+}
