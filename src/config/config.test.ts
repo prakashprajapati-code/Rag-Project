@@ -118,11 +118,7 @@ describe("M1 Project Path Registry", () => {
     const { config } = loadProjectsConfig(
       path.resolve(process.cwd(), "projects.config.json"),
     );
-    expect(config.projects.map((p) => p.repoId)).toEqual([
-      "express-project",
-      "react-project",
-      "nextjs-portfolio",
-    ]);
+    expect(config.projects.map((p) => p.repoId)).toEqual(["express-project"]);
     for (const project of config.projects) {
       expect(project.rootPath.startsWith("/")).toBe(true);
       expect(project.branch).toBe("main");

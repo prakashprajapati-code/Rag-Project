@@ -19,7 +19,13 @@
     "prepare": "husky",
     "migrate": "drizzle-kit generate && drizzle-kit push",
     "db:setup": "node setup-db.js",
-    "index:all": "tsx src/indexers/pipeline.ts"
+    "index:all": "tsx src/indexers/pipeline.ts",
+    "api:start": "tsx src/api/server.ts",
+    "cli": "tsx src/api/cli.ts",
+    "mcp:stdio": "tsx src/api/mcp-server.ts",
+    "eval:quick": "tsx src/evaluation/harness.ts",
+    "eval:benchmark": "tsx src/evaluation/harness.ts",
+    "eval:analyze": "tsx src/evaluation/analyzer.ts"
   },
   "keywords": [
     "rag",
@@ -35,9 +41,11 @@
   "dependencies": {
     "dotenv": "^18.0.0",
     "drizzle-orm": "0.38.4",
+    "express": "^5.3.0",
     "ignore": "^7.0.18",
     "js-tiktoken": "^1.0.21",
     "pg": "^8.23.1",
+    "socket.io": "^4.8.4",
     "tree-sitter-javascript": "^0.25.0",
     "tree-sitter-typescript": "^0.23.2",
     "ts-morph": "^29.1.1",
@@ -49,6 +57,7 @@
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
     "@eslint/js": "^10.0.0",
+    "@types/express": "^5.0.6",
     "@types/node": "^22.20.8",
     "@types/pg": "^8.23.1",
     "@typescript-eslint/eslint-plugin": "^8.77.0",

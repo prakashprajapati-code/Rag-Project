@@ -136,6 +136,17 @@ const main = async () => {
       CREATE INDEX IF NOT EXISTS idx_chunks_config_lookup
         ON chunks (repo_id, branch, config_key);
 
+        CREATE TABLE IF NOT EXISTS repositories (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+        repo_id text NOT NULL,
+        name text NOT NULL,
+        path text NOT NULL,
+        branch text DEFAULT 'main' NOT NULL,
+        commit_sha text DEFAULT '' NOT NULL,
+        created_at timestamp with time zone DEFAULT now() NOT NULL,
+        updated_at timestamp with time zone DEFAULT now() NOT NULL
+        );
+
       CREATE TABLE IF NOT EXISTS indexed_files (
         repo_id text NOT NULL,
         branch text NOT NULL DEFAULT 'main',

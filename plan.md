@@ -435,34 +435,34 @@ src/
 
 **Checklist:**
 
-- [ ] Create `src/api/` serving layer:
-  - [ ] **Independent Server Startup (`src/api/server.ts` — `npm run start`):**
-    - [ ] Boot config (`src/config/`), PostgreSQL pool (`src/db/`), embedding provider (`src/embeddings/`), and retrieval/graph engines once on startup (e.g., `http://127.0.0.1:3100`)
-    - [ ] Auto-index/sync all configured project paths from `projects.config.json` on startup (`AUTO_INDEX_ON_START=true`) via `indexing-queue.ts`
-    - [ ] Expose `GET /health` and `GET /api/projects` (lists registered `repoId`s, paths, chunk counts, sync status)
-  - [ ] REST + SSE streaming endpoint (`POST /api/query`, `POST /api/workflow`, `POST /api/index`)
-  - [ ] Async background job queue for repo indexing + status endpoint (`GET /api/jobs/:id`)
-  - [ ] Interactive CLI (`npm run cli`) for local querying & repo indexing (`index <path>`, `index-all`, `projects`, `ask`)
-  - [ ] Optional MCP (Model Context Protocol) server (`src/api/mcp-server.ts`) exposing `search_code`, `get_symbol`, `find_callers`, etc. to IDEs/agents:
-    - [ ] Mount **Streamable HTTP / SSE MCP endpoint** (`/mcp` at `http://127.0.0.1:3100/mcp`) for **external OpenCode** instances so all workspaces share one warm server
-    - [ ] Support optional `stdio` transport (`npm run mcp:stdio`) for local subprocess launch
-    - [ ] Expose Phase-1 tools (after M1–M3: `list_projects`, `index_project`, `search_code`, `get_file`) and Phase-2 Graph tools (after M4: `get_symbol`, `find_callers`, `find_callees`, `find_dependencies`, `trace_api_route`, `find_related_tests`, `analyze_change_impact`), all scoped by `repo_id` / `project_path`
-- [ ] **External OpenCode Integration:**
-  - [ ] Document `opencode.json` remote MCP config pointing to `http://127.0.0.1:3100/mcp`
-  - [ ] Provide target-repo `AGENTS.md` template instructing OpenCode to query RAG MCP tools with `repo_id` whenever codebase context is needed
-- [ ] Create `src/evaluation/` directory structure:
-  - [ ] Build dataset of **50+ real developer questions** from `Express_Project` and `React_Project` (debugging, architecture, feature dev, refactoring) with ground-truth files, symbols, and expected answers
-  - [ ] Benchmark all 5 configurations on identical dataset:
+- [x] Create `src/api/` serving layer:
+  - [x] **Independent Server Startup (`src/api/server.ts` — `npm run start`):**
+    - [x] Boot config (`src/config/`), PostgreSQL pool (`src/db/`), embedding provider (`src/embeddings/`), and retrieval/graph engines once on startup (e.g., `http://127.0.0.1:3100`)
+    - [x] Auto-index/sync all configured project paths from `projects.config.json` on startup (`AUTO_INDEX_ON_START=true`) via `indexing-queue.ts`
+    - [x] Expose `GET /health` and `GET /api/projects` (lists registered `repoId`s, paths, chunk counts, sync status)
+  - [x] REST + SSE streaming endpoint (`POST /api/query`, `POST /api/workflow`, `POST /api/index`)
+  - [x] Async background job queue for repo indexing + status endpoint (`GET /api/jobs/:id`)
+  - [x] Interactive CLI (`npm run cli`) for local querying & repo indexing (`index <path>`, `index-all`, `projects`, `ask`)
+  - [x] Optional MCP (Model Context Protocol) server (`src/api/mcp-server.ts`) exposing `search_code`, `get_symbol`, `find_callers`, etc. to IDEs/agents:
+    - [x] Mount **Streamable HTTP / SSE MCP endpoint** (`/mcp` at `http://127.0.0.1:3100/mcp`) for **external OpenCode** instances so all workspaces share one warm server
+    - [x] Support optional `stdio` transport (`npm run mcp:stdio`) for local subprocess launch
+    - [x] Expose Phase-1 tools (after M1–M3: `list_projects`, `index_project`, `search_code`, `get_file`) and Phase-2 Graph tools (after M4: `get_symbol`, `find_callers`, `find_callees`, `find_dependencies`, `trace_api_route`, `find_related_tests`, `analyze_change_impact`), all scoped by `repo_id` / `project_path`
+- [x] **External OpenCode Integration:**
+  - [x] Document `opencode.json` remote MCP config pointing to `http://127.0.0.1:3100/mcp`
+  - [x] Provide target-repo `AGENTS.md` template instructing OpenCode to query RAG MCP tools with `repo_id` whenever codebase context is needed
+- [x] Create `src/evaluation/` directory structure:
+  - [x] Build dataset of **50+ real developer questions** from `Express_Project` and `React_Project` (debugging, architecture, feature dev, refactoring) with ground-truth files, symbols, and expected answers
+  - [x] Benchmark all 5 configurations on identical dataset:
     1. Vector-only RAG
     2. Lexical (Postgres FTS)-only RAG
     3. Hybrid RAG (Vector + FTS + RRF)
     4. Hybrid + GraphRAG
     5. Hybrid GraphRAG + Agentic RAG (with Qwen 3.5 4B, plus optional comparison against a larger configurable LLM)
-  - [ ] Measure metrics:
+  - [x] Measure metrics:
     - Retrieval: `Recall@K`, `Precision@K`, `MRR`, `nDCG`, **Retrieval Latency** (separate from LLM time)
     - End-to-End: **LLM TTFT**, Total Latency, Token Consumption, Tool-Call Efficiency, Task Completion Rate
     - Quality: **Deterministic Citation Match** + rubric-scored Evidence Correctness & Answer Groundedness + Sandbox Test Pass Rate (for M7)
-  - [ ] Add automated CI/regression eval script to re-verify quality whenever prompts, chunkers, or LLMs are changed
+  - [x] Add automated CI/regression eval script to re-verify quality whenever prompts, chunkers, or LLMs are changed
 
 **Files/Modules Affected:**
 
@@ -478,10 +478,10 @@ src/
 
 **Acceptance Criteria:**
 
-- [ ] Users/IDEs can index repos and stream answers via CLI, REST/SSE, or MCP
-- [ ] Standalone server starts independently (`npm run start`), builds/syncs RAG data for all configured project paths, and serves `/mcp` for external OpenCode sessions on demand
-- [ ] All 5 retrieval configurations benchmarked on 50+ real questions with recorded metrics
-- [ ] Production default configuration selected based on measured quality/latency/token trade-offs on Qwen 3.5 4B
+- [x] Users/IDEs can index repos and stream answers via CLI, REST/SSE, or MCP
+- [x] Standalone server starts independently (`npm run start`), builds/syncs RAG data for all configured project paths, and serves `/mcp` for external OpenCode sessions on demand
+- [x] All 5 retrieval configurations benchmarked on 50+ real questions with recorded metrics
+- [x] Production default configuration selected based on measured quality/latency/token trade-offs on Qwen 3.5 4B
 
 ---
 
