@@ -3,182 +3,180 @@
  *
  * Handles incremental graph updates during re-indexing:
  * - Atomically replaces file-scoped nodes/edges when a file changes
+ * - Removes inbound edges that pointed to deleted symbols
  * - Removes stale graph data for deleted/renamed files
  * - Maintains graph consistency during concurrent queries
  */
 
-import { IndexChange } from "../indexers/incremental-indexer";
+import type { IndexChange, SqlClient } from "../indexers/incremental-indexer";
+import { GraphBuilder } from "./graph-builder";
+import type { ProjectGraphAnalysis } from "./relationship-discovery";
 
 export type UpdateStatus =
   "up-to-date" | "updated" | "deleted" | "partially_updated";
 
-/**
- * Update graph nodes and edges for a single file change
- *
- * @param change - The index change describing what modified
- * @param dbClient - Database client with query() method
- * @returns Status of the update operation
- */
-export async function updateGraphForChange(
-  change: IndexChange,
-  dbClient: any,
-): Promise<UpdateStatus> {
-  if (!change || !dbClient?.query) {
-    return "up-to-date";
-  }
+export interface GraphUpdateResult {
+  status: UpdateStatus;
+  nodesWritten: number;
+  edgesWritten: number;
+}
 
-  const candidate = dbClient as {
-    query: (sql: string, params?: any[]) => Promise<any>;
-  };
-  if (!candidate.query) {
-    return "up-to-date";
-  }
+export class GraphUpdater {
+  constructor(private readonly analysis?: ProjectGraphAnalysis) {}
 
-  // Collect paths that need cleanup (old file + new file)
-  const pathsToCleanup = new Set<string>([change.filePath]);
-
-  // Handle renamed files
-  if (
-    change.changeType === "renamed" &&
-    change.oldFilePath &&
-    change.oldFilePath !== change.filePath
-  ) {
-    pathsToCleanup.add(change.oldFilePath);
-  }
-
-  const paths = Array.from(pathsToCleanup);
-
-  try {
-    // Step 1: Delete stale graph data for affected files
-    await candidate.query(
-      `DELETE FROM graph_edges WHERE repo_id = $1 AND branch = $2 AND file_path = ANY($3::text[])`,
-      [change.repoId, change.branch, paths],
+  async updateGraphForChange(
+    change: IndexChange,
+    dbClient: SqlClient,
+  ): Promise<GraphUpdateResult> {
+    if (!change || !dbClient?.query) {
+      return { status: "up-to-date", nodesWritten: 0, edgesWritten: 0 };
+    }
+    const result = await new GraphBuilder(this.analysis).applyChanges(
+      [change],
+      dbClient,
     );
+    return {
+      status:
+        change.changeType === "deleted"
+          ? "deleted"
+          : result.nodesWritten > 0 || result.edgesWritten > 0
+            ? "updated"
+            : "up-to-date",
+      nodesWritten: result.nodesWritten,
+      edgesWritten: result.edgesWritten,
+    };
+  }
 
-    await candidate.query(
-      `DELETE FROM graph_nodes WHERE repo_id = $1 AND branch = $2 AND file_path = ANY($3::text[])`,
-      [change.repoId, change.branch, paths],
+  async batchUpdateGraph(
+    changes: IndexChange[],
+    dbClient: SqlClient,
+  ): Promise<{
+    statuses: UpdateStatus[];
+    nodesWritten: number;
+    edgesWritten: number;
+  }> {
+    if (!changes || changes.length === 0) {
+      return { statuses: [], nodesWritten: 0, edgesWritten: 0 };
+    }
+    const result = await new GraphBuilder(this.analysis).applyChanges(
+      changes,
+      dbClient,
     );
+    const statuses: UpdateStatus[] = changes.map((change) =>
+      change.changeType === "deleted" ? "deleted" : "updated",
+    );
+    return {
+      statuses,
+      nodesWritten: result.nodesWritten,
+      edgesWritten: result.edgesWritten,
+    };
+  }
 
-    // Step 2: If file was deleted, mark as done
-    if (change.changeType === "deleted") {
-      return "deleted";
+  async cleanupStaleGraphEntries(
+    repoId: string,
+    branch: string,
+    dbClient: SqlClient,
+  ): Promise<{
+    deletedNodes: number;
+    deletedEdges: number;
+  }> {
+    if (!dbClient?.query) {
+      return { deletedNodes: 0, deletedEdges: 0 };
     }
 
-    // Step 3: If file changed or was added, rebuild the graph for this file
-    if (change.changeType === "modified" || change.changeType === "added") {
-      // Build new graph for this file change
-      // Note: In a full implementation, would call GraphBuilder.buildFileGraph(change)
-      // and then persist the nodes/edges to the database
-      // For now, mark as updated
-      return "updated";
-    }
+    try {
+      // Delete edges whose source/target node is gone or whose file no longer
+      // exists in chunks.
+      const edgesResult = await dbClient.query(
+        `DELETE FROM graph_edges e
+         WHERE e.repo_id = $1 AND e.branch = $2
+           AND (
+             NOT EXISTS (
+               SELECT 1 FROM graph_nodes n
+               WHERE n.id = e.source_id AND n.repo_id = e.repo_id AND n.branch = e.branch
+             )
+             OR NOT EXISTS (
+               SELECT 1 FROM graph_nodes n
+               WHERE n.id = e.target_id AND n.repo_id = e.repo_id AND n.branch = e.branch
+             )
+             OR (
+               e.file_path IS NOT NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM chunks c
+                 WHERE c.repo_id = $1 AND c.branch = $2 AND c.file_path = e.file_path
+               )
+             )
+           )
+         RETURNING id`,
+        [repoId, branch],
+      );
 
-    return "up-to-date";
-  } catch (error) {
-    console.error("Error updating graph for change:", error);
-    return "up-to-date";
+      // Delete nodes for files that no longer exist in chunks.
+      const nodesResult = await dbClient.query(
+        `DELETE FROM graph_nodes n
+         WHERE n.repo_id = $1 AND n.branch = $2
+           AND n.file_path IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM chunks c
+             WHERE c.repo_id = $1 AND c.branch = $2 AND c.file_path = n.file_path
+           )
+         RETURNING id`,
+        [repoId, branch],
+      );
+
+      // Remove orphaned nodes (for example deleted DBTable placeholders) that
+      // no longer participate in any edge or chunk file.
+      const orphanResult = await dbClient.query(
+        `DELETE FROM graph_nodes n
+         WHERE n.repo_id = $1 AND n.branch = $2
+           AND n.file_path IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM graph_edges e
+             WHERE e.repo_id = $1 AND e.branch = $2
+               AND (e.source_id = n.id OR e.target_id = n.id)
+           )
+         RETURNING id`,
+        [repoId, branch],
+      );
+
+      return {
+        deletedEdges: (edgesResult.rows ?? []).length,
+        deletedNodes:
+          (nodesResult.rows ?? []).length + (orphanResult.rows ?? []).length,
+      };
+    } catch (error) {
+      console.error("Error cleaning up stale graph entries:", error);
+      return { deletedNodes: 0, deletedEdges: 0 };
+    }
   }
 }
 
-/**
- * Batch update graph for multiple file changes
- * Uses transactional approach for consistency
- */
+export async function updateGraphForChange(
+  change: IndexChange,
+  dbClient: SqlClient,
+): Promise<UpdateStatus> {
+  const result = await new GraphUpdater().updateGraphForChange(
+    change,
+    dbClient,
+  );
+  return result.status;
+}
+
 export async function batchUpdateGraph(
   changes: IndexChange[],
-  dbClient: any,
+  dbClient: SqlClient,
 ): Promise<{
   statuses: UpdateStatus[];
   nodesWritten: number;
   edgesWritten: number;
 }> {
-  if (!changes || changes.length === 0) {
-    return {
-      statuses: [],
-      nodesWritten: 0,
-      edgesWritten: 0,
-    };
-  }
-
-  const candidate = dbClient as {
-    query: (sql: string, params?: any[]) => Promise<any>;
-    connect?: () => Promise<any>;
-    release?: () => void;
-  };
-
-  let released = false;
-  let pool: any = candidate;
-
-  // If candidate has connect/release, get a pooled connection
-  if (candidate.connect && candidate.release) {
-    try {
-      pool = await candidate.connect();
-      released = true;
-    } catch (error) {
-      console.error("Error connecting to database for batch update:", error);
-      return {
-        statuses: changes.map(() => "up-to-date"),
-        nodesWritten: 0,
-        edgesWritten: 0,
-      };
-    }
-  }
-
-  const statuses: UpdateStatus[] = [];
-  let nodesWritten = 0;
-  let edgesWritten = 0;
-
-  try {
-    await pool.query("BEGIN");
-
-    try {
-      for (const change of changes) {
-        const status = await updateGraphForChange(change, pool);
-        statuses.push(status);
-
-        // In a full implementation, would count nodes/edges written
-        // from the GraphBuilder.applyChanges result
-        if (status === "updated" || status === "deleted") {
-          nodesWritten++;
-          edgesWritten++;
-        }
-      }
-
-      await pool.query("COMMIT");
-    } catch (error) {
-      try {
-        await pool.query("ROLLBACK");
-      } catch (rollbackError) {
-        console.error("Error rolling back transaction:", rollbackError);
-      }
-      throw error;
-    }
-  } catch (error) {
-    console.error("Batch graph update failed:", error);
-  } finally {
-    if (released && typeof pool.release === "function") {
-      pool.release();
-    }
-  }
-
-  return {
-    statuses,
-    nodesWritten,
-    edgesWritten,
-  };
+  return new GraphUpdater().batchUpdateGraph(changes, dbClient);
 }
 
-/**
- * Get the set of file paths that need graph cleanup
- * based on a list of index changes
- */
 export function getGraphCleanupPaths(changes: IndexChange[]): Set<string> {
   const paths = new Set<string>();
-
   for (const change of changes) {
     paths.add(change.filePath);
-
     if (
       change.changeType === "renamed" &&
       change.oldFilePath &&
@@ -187,70 +185,22 @@ export function getGraphCleanupPaths(changes: IndexChange[]): Set<string> {
       paths.add(change.oldFilePath);
     }
   }
-
   return paths;
 }
 
-/**
- * Check if a graph node/edge is stale (referencing a file that no longer exists)
- * This can be used for background cleanup jobs
- */
 export async function cleanupStaleGraphEntries(
   repoId: string,
   branch: string,
-  dbClient: any,
+  dbClient: SqlClient,
 ): Promise<{
   deletedNodes: number;
   deletedEdges: number;
 }> {
-  const candidate = dbClient as {
-    query: (sql: string, params?: any[]) => Promise<any>;
-  };
-
-  if (!candidate?.query) {
-    return { deletedNodes: 0, deletedEdges: 0 };
-  }
-
-  try {
-    // Find graph_nodes that reference file_paths no longer in the chunks table
-    const nodesResult = await candidate.query(
-      `
-      DELETE FROM graph_nodes
-      WHERE repo_id = $1 AND branch = $2
-        AND file_path IS NOT NULL
-        AND file_path NOT IN (
-          SELECT DISTINCT file_path FROM chunks WHERE repo_id = $1 AND branch = $2
-        )
-      RETURNING id
-    `,
-      [repoId, branch],
-    );
-
-    // Find graph_edges that reference file_paths no longer in the chunks table
-    const edgesResult = await candidate.query(
-      `
-      DELETE FROM graph_edges
-      WHERE repo_id = $1 AND branch = $2
-        AND file_path IS NOT NULL
-        AND file_path NOT IN (
-          SELECT DISTINCT file_path FROM chunks WHERE repo_id = $1 AND branch = $2
-        )
-      RETURNING id
-    `,
-      [repoId, branch],
-    );
-
-    return {
-      deletedNodes: nodesResult.rows?.length || 0,
-      deletedEdges: edgesResult.rows?.length || 0,
-    };
-  } catch (error) {
-    console.error("Error cleaning up stale graph entries:", error);
-    return { deletedNodes: 0, deletedEdges: 0 };
-  }
+  return new GraphUpdater().cleanupStaleGraphEntries(repoId, branch, dbClient);
 }
 
 export default {
+  GraphUpdater,
   updateGraphForChange,
   batchUpdateGraph,
   getGraphCleanupPaths,

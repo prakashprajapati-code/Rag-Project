@@ -12,7 +12,7 @@ import "dotenv/config";
 
 import express, { Request, Response } from "express";
 import http from "http";
-import { execSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { Pool } from "pg";
 import fs from "node:fs";
 import path from "node:path";
@@ -24,6 +24,9 @@ import {
   createAdHocProject,
 } from "../config/projects";
 import { resolveModelProfile } from "../context/model-profiles";
+import { createMcpHandler } from "./mcp-server";
+import { ProjectResolver } from "../services/project-resolver.service";
+import { FileReaderService } from "../services/file-reader.service";
 
 // ---------------------------------------------------------------------------
 // Database pool setup using pg (not neon)
@@ -179,8 +182,8 @@ app.post("/api/query", async (req: Request, res: Response) => {
       .json({ error: "Missing 'question' in request body" });
   }
 
-  // Determine which repo to search
-  const targetRepoId = repoId || "express-project";
+  // Determine which repo to search (resolved from projects config when omitted)
+  const targetRepoId = repoId;
 
   try {
     // Ensure engines are initialized
@@ -221,7 +224,12 @@ app.post("/api/query", async (req: Request, res: Response) => {
         break;
       }
       case "agentic": {
-        results = await retrievalAgenticQuery(question, targetRepoId, topK);
+        results =
+          (await retrievalEngine?.hybridWithGraphSearch(
+            question,
+            targetRepoId,
+            topK,
+          )) || [];
         break;
       }
       default:
@@ -406,37 +414,14 @@ app.post("/mcp/index_project", async (req: Request, res: Response) => {
   const { repoId, path: explicitPath } = req.body || {};
 
   try {
-    let project: any;
-    if (explicitPath) {
-      project = {
-        repoId,
-        rootPath: explicitPath,
-        branch: "main",
-        autoIndexOnBoot: true,
-      };
-    } else if (repoId) {
-      const result = await findProjectByRepoId(repoId);
-      if (!result) {
-        return res
-          .status(404)
-          .json({ success: false, error: `Project ${repoId} not found` });
-      }
-      project = result.project;
-    } else {
-      const autoIndexProjects = getAutoIndexProjects(
-        loadProjectsConfig().config,
-      );
-      if (autoIndexProjects.length === 0) {
-        return res.status(400).json({
-          success: false,
-          error: "No projects with autoIndexOnBoot=true configured",
-        });
-      }
-      project = autoIndexProjects[0];
-    }
+    const project = explicitPath
+      ? createAdHocProject({ rootPath: explicitPath, repoId })
+      : new ProjectResolver().resolve(repoId);
 
-    // Run indexing pipeline
-    await runIndexingPipeline(project);
+    // Start indexing pipeline in the background
+    void runIndexingPipeline(project).catch((error) => {
+      console.error(`Indexing pipeline failed for ${project.repoId}:`, error);
+    });
     res.json({
       success: true,
       data: { repoId: project.repoId, status: "indexing_started" },
@@ -462,9 +447,10 @@ app.post("/mcp/search_code", async (req: Request, res: Response) => {
   }
 
   try {
+    const project = new ProjectResolver().resolve(repoId);
     await ensureEnginesInitialized();
     const results =
-      (await retrievalEngine?.hybridSearch(query, repoId, topK)) || [];
+      (await retrievalEngine?.hybridSearch(query, project.repoId, topK)) || [];
     res.json({
       success: true,
       data: { query, results, total: results.length, configuration: "hybrid" },
@@ -490,54 +476,13 @@ app.post("/mcp/get_file", async (req: Request, res: Response) => {
   }
 
   try {
-    let targetRepoId = repoId || "express-project";
-    const { config } = loadProjectsConfig();
-    const project = getProjects(config).find(
-      (p: any) => p.repoId === targetRepoId,
-    );
-
-    if (!project) {
-      return res
-        .status(404)
-        .json({ success: false, error: `Project ${targetRepoId} not found` });
-    }
-
-    const fullPath = path.resolve(project.rootPath, filePath);
-
-    if (!fs.existsSync(fullPath)) {
-      return res
-        .status(404)
-        .json({ success: false, error: `File not found: ${fullPath}` });
-    }
-
-    const content = fs.readFileSync(fullPath, "utf8");
-    const lines = content.split("\n");
-    const startIdx = Math.max(0, (lineStart || 1) - 1);
-    const endIdx = Math.min(lines.length, lineEnd || lines.length);
-    const filteredLines = lines.slice(startIdx, endIdx);
-    const fileContent = filteredLines.join("\n");
-
-    const MAX_LINES = 500;
-    const lineCount = filteredLines.length;
-    let displayContent = fileContent;
-    if (lineCount > MAX_LINES) {
-      const excess = lineCount - MAX_LINES;
-      displayContent = `${fileContent.substring(0, fileContent.lastIndexOf("\n", fileContent.split("\n").slice(0, MAX_LINES).join("\n").length + 1 - 1))}...\n[Content truncated: ${excess} additional lines omitted]`;
-    }
-
-    res.json({
-      success: true,
-      data: {
-        repoId: targetRepoId,
-        filePath,
-        lineStart: lineStart || 1,
-        lineEnd: lineEnd || lines.length,
-        totalLines: lines.length,
-        content: displayContent,
-        lineCount,
-        truncated: lineCount > MAX_LINES,
-      },
+    const data = new FileReaderService().read({
+      repoId,
+      filePath,
+      lineStart,
+      lineEnd,
     });
+    res.json({ success: true, data });
   } catch (error) {
     console.error("MCP get_file error:", error);
     res.status(500).json({
@@ -547,6 +492,17 @@ app.post("/mcp/get_file", async (req: Request, res: Response) => {
     });
   }
 });
+
+// MCP Streamable HTTP endpoint (JSON-RPC over POST /mcp)
+app.all(
+  "/mcp",
+  createMcpHandler({
+    ensureEnginesInitialized,
+    getRetrievalEngine: () => retrievalEngine,
+    runIndexingPipeline,
+    getGraphTraversal: () => graphTraversal,
+  }),
+);
 
 // ---------------------------------------------------------------------------
 // Background indexing pipeline
@@ -578,7 +534,22 @@ async function runIndexingPipeline(project: any): Promise<void> {
       PROJECT_ROOT: project.rootPath,
       PROJECT_BRANCH: project.branch || "main",
     };
-    execSync(`npx tsx ${pipelinePath}`, { env, stdio: "inherit" });
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn("npx", ["tsx", pipelinePath], {
+        env,
+        stdio: "inherit",
+      });
+      child.on("error", reject);
+      child.on("exit", (code) => {
+        if (code === 0) resolve();
+        else
+          reject(
+            new Error(
+              `Indexing pipeline exited with code ${code ?? "unknown"}`,
+            ),
+          );
+      });
+    });
 
     console.log(`✅ Indexing pipeline completed for ${project.repoId}`);
   } catch (error) {
@@ -591,47 +562,55 @@ async function runIndexingPipeline(project: any): Promise<void> {
 // Ensure engines initialized
 // ---------------------------------------------------------------------------
 
+let enginesInitialized = false;
+let enginesInitPromise: Promise<void> | null = null;
+
 async function ensureEnginesInitialized(): Promise<void> {
-  if (embeddingProvider) return;
+  if (enginesInitialized) return;
+  if (enginesInitPromise) return enginesInitPromise;
 
-  try {
-    const embeddingModule: any = await import("../embeddings/provider.js");
-    embeddingProvider = (
-      embeddingModule.default?.EmbeddingProvider ||
-      embeddingModule.EmbeddingProvider ||
-      {}
-    ).getInstance();
+  enginesInitPromise = (async () => {
+    try {
+      const { OllamaOpenAIEmbeddingProvider }: any =
+        await import("../embeddings/ollama-openai-provider.js");
+      const { TransformersOnnxEmbeddingProvider }: any =
+        await import("../embeddings/transformers-onnx-provider.js");
+      embeddingProvider =
+        EnvConfig.EMBEDDING_PROVIDER === "huggingface"
+          ? new TransformersOnnxEmbeddingProvider()
+          : new OllamaOpenAIEmbeddingProvider(
+              EnvConfig.OLLAMA_BASE_URL,
+              EnvConfig.OLLAMA_EMBED_MODEL,
+              EnvConfig.OLLAMA_TIMEOUT_SECONDS,
+            );
 
-    const retrievalModule: any = await import("../retrieval/hybrid-engine.js");
-    retrievalEngine = (
-      retrievalModule.default?.HybridRetrievalEngine ||
-      retrievalModule.HybridRetrievalEngine ||
-      {}
-    ).getInstance();
+      const { PostgresVectorStore }: any =
+        await import("../embeddings/postgres-vector-store.js");
+      const { RetrievalService }: any =
+        await import("../services/retrieval.service.js");
+      const vectorStore = new PostgresVectorStore(DATABASE_URL);
+      retrievalEngine = new RetrievalService(
+        pool,
+        embeddingProvider,
+        vectorStore,
+      );
 
-    const graphModule: any = await import("../graph/traversal.js");
-    graphTraversal = (
-      graphModule.default?.GraphTraversal ||
-      graphModule.GraphTraversal ||
-      {}
-    ).getInstance();
+      const { createGraphTraversal }: any =
+        await import("../graph/traversal.js");
+      graphTraversal = createGraphTraversal(pool);
+      modelProfile = resolveModelProfile();
+      enginesInitialized = true;
 
-    modelProfile = resolveModelProfile();
+      console.log("✅ All engines initialized successfully");
+    } catch (error) {
+      console.error("Failed to initialize engines:", error);
+      throw error;
+    } finally {
+      enginesInitPromise = null;
+    }
+  })();
 
-    console.log("✅ All engines initialized successfully");
-  } catch (error) {
-    console.error("Failed to initialize engines:", error);
-    throw error;
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Find project by repoId
-// ---------------------------------------------------------------------------
-
-async function findProjectByRepoId(repoId: string): Promise<any> {
-  const config = loadProjectsConfig().config;
-  return getProjects(config).find((p: any) => p.repoId === repoId);
+  return enginesInitPromise;
 }
 
 // ---------------------------------------------------------------------------

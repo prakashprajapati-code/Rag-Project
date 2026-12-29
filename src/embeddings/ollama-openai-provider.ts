@@ -6,17 +6,27 @@
  */
 import { EmbeddingProvider } from "./provider";
 
+interface OpenAIEmbeddingResponse {
+  data?: Array<{ embedding?: unknown }>;
+}
+
+interface OllamaEmbedResponse {
+  embeddings?: unknown;
+  embedding?: unknown;
+}
+
 export class OllamaOpenAIEmbeddingProvider implements EmbeddingProvider {
   private baseUrl: string;
   private model: string;
   private timeoutSeconds: number;
+  private cachedDimensions: number | null = null;
 
   constructor(
     baseUrl: string = "http://localhost:11434",
     model: string = "nomic-embed-text",
     timeoutSeconds: number = 60,
   ) {
-    this.baseUrl = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
     this.model = model;
     this.timeoutSeconds = timeoutSeconds;
   }
@@ -26,11 +36,10 @@ export class OllamaOpenAIEmbeddingProvider implements EmbeddingProvider {
   }
 
   get dimensions(): number {
-    // nomic-embed-text produces 768-dimensional vectors
-    // jina-embeddings-v2-base-code produces 768-dimensional vectors
-    // Qwen3-Embedding-0.6B produces 4096-dimensional vectors
-    // This is model-dependent; in a full implementation, this would be
-    // fetched from the model config or an /api/tags endpoint
+    if (this.cachedDimensions !== null) return this.cachedDimensions;
+    // Qwen3-Embedding-0.6B produces 1024-dimensional vectors.
+    if (this.model.toLowerCase().includes("qwen3-embedding")) return 1024;
+    // nomic-embed-text and jina-embeddings-v2-base-code produce 768.
     return 768;
   }
 
@@ -40,7 +49,13 @@ export class OllamaOpenAIEmbeddingProvider implements EmbeddingProvider {
     return 8192;
   }
 
-  private async fetchEmbedding(text: string): Promise<number[]> {
+  private get embeddingsUrl(): string {
+    return this.baseUrl.endsWith("/v1")
+      ? `${this.baseUrl}/embeddings`
+      : `${this.baseUrl}/v1/embeddings`;
+  }
+
+  private async requestEmbeddings(texts: string[]): Promise<number[][]> {
     const controller = new AbortController();
     const timeoutId = setTimeout(
       () => controller.abort(),
@@ -48,14 +63,14 @@ export class OllamaOpenAIEmbeddingProvider implements EmbeddingProvider {
     );
 
     try {
-      const response = await fetch(`${this.baseUrl}/api/embeddings`, {
+      const response = await fetch(this.embeddingsUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
           model: this.model,
-          prompt: text,
+          input: texts,
         }),
         signal: controller.signal,
       });
@@ -65,34 +80,59 @@ export class OllamaOpenAIEmbeddingProvider implements EmbeddingProvider {
         throw new Error(`Embedding API error ${response.status}: ${errorText}`);
       }
 
-      const data = (await response.json()) as {
-        data: { embedding: number[] };
-        model: string;
-      };
+      const data = (await response.json()) as
+        OpenAIEmbeddingResponse | OllamaEmbedResponse;
 
-      if (!data.data || !Array.isArray(data.data.embedding)) {
-        throw new Error("Invalid embedding response format");
-      }
-
-      return data.data.embedding;
+      const vectors = this.extractVectors(data, texts.length);
+      this.cachedDimensions = vectors[0].length;
+      return vectors;
     } finally {
       clearTimeout(timeoutId);
     }
   }
 
+  private extractVectors(
+    data: OpenAIEmbeddingResponse | OllamaEmbedResponse,
+    expectedCount: number,
+  ): number[][] {
+    let rawVectors: unknown[];
+
+    if (Array.isArray((data as OpenAIEmbeddingResponse).data)) {
+      rawVectors = (data as OpenAIEmbeddingResponse).data!.map(
+        (item) => item?.embedding,
+      );
+    } else if (Array.isArray((data as OllamaEmbedResponse).embeddings)) {
+      rawVectors = (data as OllamaEmbedResponse).embeddings as unknown[];
+    } else if (Array.isArray((data as OllamaEmbedResponse).embedding)) {
+      rawVectors = [(data as OllamaEmbedResponse).embedding];
+    } else {
+      throw new Error("Invalid embedding response format");
+    }
+
+    if (rawVectors.length !== expectedCount) {
+      throw new Error("Invalid embedding response format");
+    }
+
+    return rawVectors.map((vector) => {
+      if (
+        !Array.isArray(vector) ||
+        vector.length === 0 ||
+        !vector.every((value) => typeof value === "number")
+      ) {
+        throw new Error("Invalid embedding response format");
+      }
+      return vector as number[];
+    });
+  }
+
   async embed(text: string): Promise<number[]> {
-    return this.fetchEmbedding(text);
+    const [vector] = await this.requestEmbeddings([text]);
+    return vector;
   }
 
   async embedBatch(texts: string[]): Promise<number[][]> {
-    // Process batch requests - for Ollama, we can send multiple prompts
-    // or iterate. Here we iterate for simplicity, but a production implementation
-    // might parallelize or use a batch endpoint.
-    const results: number[][] = [];
-    for (const text of texts) {
-      results.push(await this.fetchEmbedding(text));
-    }
-    return results;
+    if (texts.length === 0) return [];
+    return this.requestEmbeddings(texts);
   }
 
   similarity(a: number[], b: number[]): number {

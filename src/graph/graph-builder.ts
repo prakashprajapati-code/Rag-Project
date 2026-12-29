@@ -1,91 +1,44 @@
 /**
  * Knowledge Graph Builder (pipeline graph stage)
  *
- * Converts indexed chunks into normalized graph nodes and edges:
+ * Converts indexed chunks and ts-morph semantic analysis into normalized graph
+ * nodes and edges:
  * - File, Function, Class, Method, Interface, Type, Enum, Variable
- * - APIRoute, DBTable, Config, Doc, Test, ExternalDep
- * - DEFINES, IMPORTS, ROUTES_TO edges
+ * - Module, Service, APIRoute, DBTable, Config, Test, Doc, ExternalDep
+ * - DEFINES, IMPORTS, EXPORTS, CALLS, USES, EXTENDS, IMPLEMENTS, TESTS,
+ *   REFERENCES, ROUTES_TO, READS_FROM, WRITES_TO
  *
  * File-scoped nodes/edges are replaced atomically for changed/deleted files
- * so stale graph data is removed during incremental indexing.
+ * and inbound edges to removed symbols are cleaned up during incremental
+ * indexing.
  */
 
-import { createHash } from "node:crypto";
 import type {
   IndexChange,
   IndexableChunk,
   SqlClient,
 } from "../indexers/incremental-indexer";
+import { DbOperationExtractor } from "./framework-edges";
+import { graphEdgeId, graphFileNodeId, graphNodeId } from "./graph-ids";
+import type { ProjectGraphAnalysis } from "./relationship-discovery";
+import {
+  graphEdgeKey,
+  type GraphApplyResult,
+  type GraphBuildResult,
+  type GraphEdgeRow,
+  type GraphEdgeType,
+  type GraphNodeRow,
+  type GraphNodeType,
+} from "./types";
 
-export type GraphNodeType =
-  | "File"
-  | "Function"
-  | "Class"
-  | "Method"
-  | "Interface"
-  | "Type"
-  | "Enum"
-  | "Variable"
-  | "Module"
-  | "APIRoute"
-  | "DBTable"
-  | "Config"
-  | "Test"
-  | "Doc"
-  | "ExternalDep";
-
-export type GraphEdgeType =
-  | "IMPORTS"
-  | "EXPORTS"
-  | "DEFINES"
-  | "CALLS"
-  | "USES"
-  | "IMPLEMENTS"
-  | "EXTENDS"
-  | "TESTS"
-  | "REFERENCES"
-  | "ROUTES_TO"
-  | "READS_FROM"
-  | "WRITES_TO";
-
-export interface GraphNodeRow {
-  id: string;
-  repoId: string;
-  branch: string;
-  nodeType: GraphNodeType;
-  name: string;
-  filePath: string | null;
-  symbolName: string | null;
-  lineStart: number | null;
-  lineEnd: number | null;
-  metadata: Record<string, unknown>;
-}
-
-export interface GraphEdgeRow {
-  id: string;
-  repoId: string;
-  branch: string;
-  sourceId: string;
-  targetId: string;
-  edgeType: GraphEdgeType;
-  filePath: string | null;
-  metadata: Record<string, unknown>;
-}
-
-export interface GraphBuildResult {
-  nodes: GraphNodeRow[];
-  edges: GraphEdgeRow[];
-}
-
-export interface GraphApplyResult {
-  nodesWritten: number;
-  edgesWritten: number;
-}
-
-function stableGraphId(prefix: string, parts: string[]): string {
-  const hash = createHash("sha1").update(parts.join("|")).digest("hex");
-  return `${prefix}_${hash}`;
-}
+export type {
+  GraphApplyResult,
+  GraphBuildResult,
+  GraphEdgeRow,
+  GraphEdgeType,
+  GraphNodeRow,
+  GraphNodeType,
+} from "./types";
 
 function symbolTypeToNodeType(symbolType: string | null): GraphNodeType | null {
   switch ((symbolType ?? "").toLowerCase()) {
@@ -108,62 +61,79 @@ function symbolTypeToNodeType(symbolType: string | null): GraphNodeType | null {
   }
 }
 
-function nodeKey(node: GraphNodeRow): string {
-  return `${node.repoId}|${node.branch}|${node.nodeType}|${node.name}|${node.filePath ?? ""}`;
-}
-
-function edgeKey(edge: GraphEdgeRow): string {
-  return `${edge.repoId}|${edge.branch}|${edge.sourceId}|${edge.targetId}|${edge.edgeType}`;
+function isTestPath(filePath: string): boolean {
+  return (
+    /__tests__|\/tests?\//.test(filePath) ||
+    /\.(test|spec)\.[cm]?[jt]sx?$/.test(filePath)
+  );
 }
 
 export class GraphBuilder {
+  private readonly dbExtractor = new DbOperationExtractor();
+
+  constructor(private readonly analysis?: ProjectGraphAnalysis) {}
+
+  private addNode = (
+    nodes: Map<string, GraphNodeRow>,
+    node: GraphNodeRow,
+  ): string => {
+    const existing = nodes.get(node.id);
+    if (existing) {
+      existing.metadata = { ...existing.metadata, ...node.metadata };
+    } else {
+      nodes.set(node.id, node);
+    }
+    return node.id;
+  };
+
+  private createEdge = (
+    change: IndexChange,
+    sourceId: string,
+    targetId: string,
+    edgeType: GraphEdgeType,
+    metadata: Record<string, unknown> = {},
+  ): GraphEdgeRow => ({
+    id: graphEdgeId(change.repoId, change.branch, sourceId, targetId, edgeType),
+    repoId: change.repoId,
+    branch: change.branch,
+    sourceId,
+    targetId,
+    edgeType,
+    filePath: change.filePath,
+    metadata,
+  });
+
+  private addEdge = (
+    edges: Map<string, GraphEdgeRow>,
+    edge: GraphEdgeRow,
+  ): void => {
+    if (!edges.has(graphEdgeKey(edge))) edges.set(graphEdgeKey(edge), edge);
+  };
+
   buildFileGraph(change: IndexChange): GraphBuildResult {
     const nodes = new Map<string, GraphNodeRow>();
     const edges = new Map<string, GraphEdgeRow>();
-
-    const addNode = (node: GraphNodeRow): string => {
-      const existing = nodes.get(nodeKey(node));
-      if (existing) return existing.id;
-      nodes.set(nodeKey(node), node);
-      return node.id;
-    };
 
     const addEdge = (
       sourceId: string,
       targetId: string,
       edgeType: GraphEdgeType,
       metadata: Record<string, unknown> = {},
-    ): void => {
-      const edge: GraphEdgeRow = {
-        id: stableGraphId("edge", [
-          change.repoId,
-          change.branch,
-          sourceId,
-          targetId,
-          edgeType,
-        ]),
-        repoId: change.repoId,
-        branch: change.branch,
-        sourceId,
-        targetId,
-        edgeType,
-        filePath: change.filePath,
-        metadata,
-      };
-      edges.set(edgeKey(edge), edge);
-    };
+    ): void =>
+      this.addEdge(
+        edges,
+        this.createEdge(change, sourceId, targetId, edgeType, metadata),
+      );
 
     const chunks = change.newChunks ?? [];
     const firstChunk = chunks[0];
 
-    const fileId = stableGraphId("node", [
+    const fileId = graphFileNodeId(
       change.repoId,
       change.branch,
-      "File",
       change.filePath,
-      "",
-    ]);
-    addNode({
+    );
+    this.addNode(nodes, {
       id: fileId,
       repoId: change.repoId,
       branch: change.branch,
@@ -180,18 +150,15 @@ export class GraphBuilder {
       },
     });
 
-    if (
-      change.contentHash &&
-      /(?:^|\/)(?:__tests__|tests?|spec)\//.test(change.filePath)
-    ) {
-      const testId = stableGraphId("node", [
+    if (isTestPath(change.filePath)) {
+      const testId = graphNodeId(
         change.repoId,
         change.branch,
         "Test",
         change.filePath,
         change.filePath,
-      ]);
-      addNode({
+      );
+      this.addNode(nodes, {
         id: testId,
         repoId: change.repoId,
         branch: change.branch,
@@ -201,25 +168,51 @@ export class GraphBuilder {
         symbolName: null,
         lineStart: 1,
         lineEnd: null,
-        metadata: {},
+        metadata: { testFile: true },
       });
-      addEdge(fileId, testId, "TESTS");
+      addEdge(fileId, testId, "DEFINES", { test: true });
     }
 
     const addedDbTables = new Set<string>();
     const addedConfigs = new Set<string>();
     const addedDocs = new Set<string>();
     const addedRoutes = new Set<string>();
-    const addedImports = new Set<string>();
 
     for (const chunk of chunks) {
-      this.collectChunkGraph(change, fileId, chunk, addNode, addEdge, {
+      this.collectChunkGraph(change, fileId, chunk, nodes, addEdge, {
         addedDbTables,
         addedConfigs,
         addedDocs,
         addedRoutes,
-        addedImports,
       });
+    }
+
+    // Merge ts-morph semantic entities/relationships for this file.
+    if (this.analysis) {
+      const semantic = this.analysis.getFileGraph(change.filePath);
+      for (const node of semantic.nodes) this.addNode(nodes, node);
+      for (const edge of semantic.edges) this.addEdge(edges, edge);
+
+      for (const operation of this.analysis.getDbOperations(change.filePath)) {
+        const tableId = this.ensureDbTableNode(change, operation.table, nodes);
+        const edgeType: GraphEdgeType =
+          operation.operation === "write" ? "WRITES_TO" : "READS_FROM";
+        addEdge(operation.sourceId, tableId, edgeType, {
+          table: operation.table,
+          raw: operation.raw ?? null,
+          lineStart: operation.lineStart,
+          lineEnd: operation.lineEnd,
+        });
+      }
+    } else {
+      // Fallback when builder is used standalone without semantic analysis.
+      this.collectDbOperationsFromChunks(
+        change,
+        fileId,
+        chunks,
+        nodes,
+        addEdge,
+      );
     }
 
     return {
@@ -228,11 +221,76 @@ export class GraphBuilder {
     };
   }
 
+  private ensureDbTableNode(
+    change: IndexChange,
+    table: string,
+    nodes: Map<string, GraphNodeRow>,
+  ): string {
+    const tableId = graphNodeId(
+      change.repoId,
+      change.branch,
+      "DBTable",
+      table,
+      null,
+    );
+    this.addNode(nodes, {
+      id: tableId,
+      repoId: change.repoId,
+      branch: change.branch,
+      nodeType: "DBTable",
+      name: table,
+      filePath: null,
+      symbolName: table,
+      lineStart: null,
+      lineEnd: null,
+      metadata: { table },
+    });
+    return tableId;
+  }
+
+  private collectDbOperationsFromChunks(
+    change: IndexChange,
+    fileId: string,
+    chunks: IndexableChunk[],
+    nodes: Map<string, GraphNodeRow>,
+    addEdge: (
+      sourceId: string,
+      targetId: string,
+      edgeType: GraphEdgeType,
+      metadata?: Record<string, unknown>,
+    ) => void,
+  ): void {
+    for (const chunk of chunks) {
+      const artifactType = chunk.artifactType ?? "code";
+      if (artifactType !== "code" && artifactType !== "test") continue;
+      const operations = this.dbExtractor.extract(chunk.content);
+      if (operations.length === 0) continue;
+      const sourceId = chunk.symbolName
+        ? graphNodeId(
+            change.repoId,
+            change.branch,
+            symbolTypeToNodeType(chunk.symbolType ?? null) ?? "Function",
+            chunk.symbolName,
+            change.filePath,
+          )
+        : fileId;
+      for (const operation of operations) {
+        const tableId = this.ensureDbTableNode(change, operation.table, nodes);
+        addEdge(
+          sourceId,
+          tableId,
+          operation.operation === "write" ? "WRITES_TO" : "READS_FROM",
+          { table: operation.table, raw: operation.raw ?? null },
+        );
+      }
+    }
+  }
+
   private collectChunkGraph(
     change: IndexChange,
     fileId: string,
     chunk: IndexableChunk,
-    addNode: (node: GraphNodeRow) => string,
+    nodes: Map<string, GraphNodeRow>,
     addEdge: (
       sourceId: string,
       targetId: string,
@@ -244,7 +302,6 @@ export class GraphBuilder {
       addedConfigs: Set<string>;
       addedDocs: Set<string>;
       addedRoutes: Set<string>;
-      addedImports: Set<string>;
     },
   ): void {
     const artifactType = chunk.artifactType ?? "code";
@@ -252,47 +309,19 @@ export class GraphBuilder {
     if (artifactType === "schema" && chunk.dbTable) {
       if (!seen.addedDbTables.has(chunk.dbTable)) {
         seen.addedDbTables.add(chunk.dbTable);
-        const targetId = stableGraphId("node", [
-          change.repoId,
-          change.branch,
-          "DBTable",
-          chunk.dbTable,
-          change.filePath,
-        ]);
-        addNode({
-          id: targetId,
-          repoId: change.repoId,
-          branch: change.branch,
-          nodeType: "DBTable",
-          name: chunk.dbTable,
-          filePath: change.filePath,
-          symbolName: chunk.dbTable,
-          lineStart: chunk.lineStart ?? null,
-          lineEnd: chunk.lineEnd ?? null,
-          metadata: {
+        const targetId = this.ensureDbTableNode(change, chunk.dbTable, nodes);
+        const existing = nodes.get(targetId);
+        if (existing) {
+          existing.lineStart = chunk.lineStart ?? existing.lineStart;
+          existing.lineEnd = chunk.lineEnd ?? existing.lineEnd;
+          existing.metadata = {
+            ...existing.metadata,
             dbColumn: chunk.dbColumn ?? null,
             language: chunk.language ?? null,
-          },
-        });
-        addEdge(fileId, targetId, "DEFINES");
-        // Add READS_FROM edge if the file contains read operations on the DB table
-        if (
-          chunk.symbolName &&
-          /(?:db|prisma|sequelize|knex|dataSource)\.(?:query|find|findMany|findOne|select)/i.test(
-            chunk.symbolName,
-          )
-        ) {
-          addEdge(targetId, fileId, "READS_FROM", { symbol: chunk.symbolName });
+            definedIn: change.filePath,
+          };
         }
-        // Add WRITES_TO edge if the file contains write operations on the DB table
-        if (
-          chunk.symbolName &&
-          /(?:db|prisma|sequelize|knex|dataSource)\.(?:create|save|update|upsert|insert)/i.test(
-            chunk.symbolName,
-          )
-        ) {
-          addEdge(targetId, fileId, "WRITES_TO", { symbol: chunk.symbolName });
-        }
+        addEdge(fileId, targetId, "DEFINES", { table: chunk.dbTable });
       }
     }
 
@@ -300,14 +329,14 @@ export class GraphBuilder {
       const routeName = `${chunk.apiMethod ?? "ROUTE"} ${chunk.apiRoute}`;
       if (!seen.addedRoutes.has(routeName)) {
         seen.addedRoutes.add(routeName);
-        const targetId = stableGraphId("node", [
+        const targetId = graphNodeId(
           change.repoId,
           change.branch,
           "APIRoute",
           routeName,
           change.filePath,
-        ]);
-        addNode({
+        );
+        this.addNode(nodes, {
           id: targetId,
           repoId: change.repoId,
           branch: change.branch,
@@ -325,16 +354,15 @@ export class GraphBuilder {
             framework: chunk.framework ?? null,
           },
         });
-        addEdge(fileId, targetId, "DEFINES");
-        // Link route to handler/middleware symbols when available.
-        for (const binding of [
+        addEdge(fileId, targetId, "DEFINES", { route: chunk.apiRoute });
+
+        const bindings = [
           chunk.apiHandler ?? null,
           ...(chunk.routeMiddlewares ?? []),
-        ]) {
+        ];
+        for (const binding of bindings) {
           if (!binding) continue;
           const bindingName = binding.replace(/[()\s]/g, "");
-          // Skip inline arrow/function expressions; only graph named handlers
-          // and middleware identifiers (e.g. controller.list, authMiddleware).
           if (
             !bindingName ||
             bindingName.length > 128 ||
@@ -342,26 +370,34 @@ export class GraphBuilder {
           ) {
             continue;
           }
-          const bindingId = stableGraphId("node", [
-            change.repoId,
-            change.branch,
-            "Function",
-            `handler:${bindingName}`,
-            "",
-          ]);
-          addNode({
-            id: bindingId,
-            repoId: change.repoId,
-            branch: change.branch,
-            nodeType: "Function",
-            name: `handler:${bindingName}`,
-            filePath: null,
-            symbolName: bindingName,
-            lineStart: null,
-            lineEnd: null,
-            metadata: { binding: true },
+          const resolvedIds =
+            this.analysis?.findEntityIdsByName(bindingName) ?? [];
+          let bindingId = resolvedIds[0];
+          if (!bindingId) {
+            bindingId = graphNodeId(
+              change.repoId,
+              change.branch,
+              "Function",
+              `handler:${bindingName}`,
+              null,
+            );
+            this.addNode(nodes, {
+              id: bindingId,
+              repoId: change.repoId,
+              branch: change.branch,
+              nodeType: "Function",
+              name: `handler:${bindingName}`,
+              filePath: null,
+              symbolName: bindingName,
+              lineStart: null,
+              lineEnd: null,
+              metadata: { binding: true },
+            });
+          }
+          addEdge(targetId, bindingId, "ROUTES_TO", {
+            binding: bindingName,
+            resolved: resolvedIds.length > 0,
           });
-          addEdge(targetId, bindingId, "ROUTES_TO", { binding: bindingName });
         }
       }
     }
@@ -370,14 +406,14 @@ export class GraphBuilder {
       const configName = chunk.symbolName ?? change.filePath;
       if (!seen.addedConfigs.has(configName)) {
         seen.addedConfigs.add(configName);
-        const targetId = stableGraphId("node", [
+        const targetId = graphNodeId(
           change.repoId,
           change.branch,
           "Config",
           configName,
           change.filePath,
-        ]);
-        addNode({
+        );
+        this.addNode(nodes, {
           id: targetId,
           repoId: change.repoId,
           branch: change.branch,
@@ -392,7 +428,7 @@ export class GraphBuilder {
             framework: chunk.framework ?? null,
           },
         });
-        addEdge(fileId, targetId, "DEFINES");
+        addEdge(fileId, targetId, "DEFINES", { config: true });
       }
     }
 
@@ -400,14 +436,14 @@ export class GraphBuilder {
       const docName = chunk.symbolName ?? change.filePath;
       if (!seen.addedDocs.has(docName)) {
         seen.addedDocs.add(docName);
-        const targetId = stableGraphId("node", [
+        const targetId = graphNodeId(
           change.repoId,
           change.branch,
           "Doc",
           docName,
           change.filePath,
-        ]);
-        addNode({
+        );
+        this.addNode(nodes, {
           id: targetId,
           repoId: change.repoId,
           branch: change.branch,
@@ -419,7 +455,23 @@ export class GraphBuilder {
           lineEnd: chunk.lineEnd ?? null,
           metadata: {},
         });
-        addEdge(fileId, targetId, "DEFINES");
+        addEdge(fileId, targetId, "DEFINES", { doc: true });
+
+        if (this.analysis) {
+          let refs = 0;
+          for (const entityName of this.analysis.getKnownEntityNames()) {
+            if (refs >= 25) break;
+            if (entityName.length < 3) continue;
+            if (!chunk.content.includes(entityName)) continue;
+            const ids = this.analysis.findEntityIdsByName(entityName);
+            if (ids.length === 0) continue;
+            addEdge(targetId, ids[0], "REFERENCES", {
+              entity: entityName,
+              source: "doc",
+            });
+            refs++;
+          }
+        }
       }
     }
 
@@ -429,14 +481,14 @@ export class GraphBuilder {
     ) {
       const nodeType = symbolTypeToNodeType(chunk.symbolType ?? null);
       if (nodeType) {
-        const targetId = stableGraphId("node", [
+        const targetId = graphNodeId(
           change.repoId,
           change.branch,
           nodeType,
           chunk.symbolName,
           change.filePath,
-        ]);
-        addNode({
+        );
+        this.addNode(nodes, {
           id: targetId,
           repoId: change.repoId,
           branch: change.branch,
@@ -452,35 +504,8 @@ export class GraphBuilder {
             framework: chunk.framework ?? null,
           },
         });
-        addEdge(fileId, targetId, "DEFINES");
+        addEdge(fileId, targetId, "DEFINES", { symbol: chunk.symbolName });
       }
-    }
-
-    for (const importPath of chunk.keyImports ?? []) {
-      if (!importPath || seen.addedImports.has(importPath)) continue;
-      seen.addedImports.add(importPath);
-      const isLocal = importPath.startsWith(".") || importPath.startsWith("@/");
-      const depType: GraphNodeType = isLocal ? "Module" : "ExternalDep";
-      const depId = stableGraphId("node", [
-        change.repoId,
-        change.branch,
-        depType,
-        importPath,
-        "",
-      ]);
-      addNode({
-        id: depId,
-        repoId: change.repoId,
-        branch: change.branch,
-        nodeType: depType,
-        name: importPath,
-        filePath: null,
-        symbolName: null,
-        lineStart: null,
-        lineEnd: null,
-        metadata: { local: isLocal },
-      });
-      addEdge(fileId, depId, "IMPORTS");
     }
   }
 
@@ -516,30 +541,67 @@ export class GraphBuilder {
       await pooled.query("BEGIN");
       try {
         for (const change of changes) {
-          const pathsToCleanup = new Set<string>([change.filePath]);
+          const paths = new Set<string>([change.filePath]);
           if (
             change.changeType === "renamed" &&
             change.oldFilePath &&
             change.oldFilePath !== change.filePath
           ) {
-            pathsToCleanup.add(change.oldFilePath);
+            paths.add(change.oldFilePath);
           }
-          const paths = Array.from(pathsToCleanup);
+          const pathList = Array.from(paths);
 
+          // Capture existing nodes for changed/old paths to clean inbound edges
+          // when a symbol/gen file is removed or renamed.
+          const oldNodeResult = await pooled.query(
+            `SELECT id FROM graph_nodes
+             WHERE repo_id = $1 AND branch = $2 AND file_path = ANY($3::text[])`,
+            [change.repoId, change.branch, pathList],
+          );
+          const oldNodeIds = (
+            (oldNodeResult.rows ?? []) as Array<{
+              id: string;
+            }>
+          ).map((row) => row.id);
+
+          // Remove edges originating from the affected paths/nodes.
           await pooled.query(
             `DELETE FROM graph_edges
-             WHERE repo_id = $1 AND branch = $2 AND file_path = ANY($3::text[])`,
-            [change.repoId, change.branch, paths],
+             WHERE repo_id = $1 AND branch = $2
+               AND (file_path = ANY($3::text[]) OR source_id = ANY($4::text[]))`,
+            [change.repoId, change.branch, pathList, oldNodeIds],
           );
           await pooled.query(
             `DELETE FROM graph_nodes
              WHERE repo_id = $1 AND branch = $2 AND file_path = ANY($3::text[])`,
-            [change.repoId, change.branch, paths],
+            [change.repoId, change.branch, pathList],
           );
 
-          if (change.changeType === "deleted") continue;
+          if (change.changeType === "deleted") {
+            if (oldNodeIds.length > 0) {
+              await pooled.query(
+                `DELETE FROM graph_edges
+                 WHERE repo_id = $1 AND branch = $2 AND target_id = ANY($3::text[])`,
+                [change.repoId, change.branch, oldNodeIds],
+              );
+            }
+            continue;
+          }
 
           const { nodes, edges } = this.buildFileGraph(change);
+          const newNodeIds = new Set(nodes.map((node) => node.id));
+          const removedNodeIds = oldNodeIds.filter((id) => !newNodeIds.has(id));
+
+          // Delete inbound edges from other files that pointed to symbols which
+          // no longer exist in this file after modification/rename.
+          if (removedNodeIds.length > 0) {
+            await pooled.query(
+              `DELETE FROM graph_edges
+               WHERE repo_id = $1 AND branch = $2 AND target_id = ANY($3::text[])`,
+              [change.repoId, change.branch, removedNodeIds],
+            );
+          }
+
           for (const node of nodes) {
             await pooled.query(
               `INSERT INTO graph_nodes (

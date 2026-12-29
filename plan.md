@@ -212,23 +212,23 @@ src/
 
 **Checklist:**
 
-- [ ] Create `src/graph/` directory structure
-- [ ] Design normalized PostgreSQL graph schema (`graph_nodes`, `graph_edges` with indexes on `(repo_id, branch, source_id, edge_type)` and `(repo_id, branch, target_id, edge_type)`)
-- [ ] Discover entities: `File`, `Function`, `Class`, `Method`, `Interface`, `Module`, `APIRoute`, `Service`, `DBTable`, `Config`, `Test`, `Doc`, `ExternalDep`
-- [ ] Discover relationships using `ts-morph` + framework extractors:
-  - [ ] `IMPORTS`, `EXPORTS`, `DEFINES`, `CALLS`, `USES`, `IMPLEMENTS`, `EXTENDS`, `TESTS`, `REFERENCES`
-  - [ ] Express-specific: `ROUTES_TO` (route → middleware/controller)
-  - [ ] DB/ORM-specific: `READS_FROM`, `WRITES_TO` (service/repo → table)
-- [ ] Implement **cycle-safe recursive CTE traversal** (track `visited_ids[]` path array + `MAX_DEPTH` cap to prevent infinite loops on circular imports/recursion)
-- [ ] Implement graph query functions:
-  - [ ] `find_dependencies` & `find_dependents` (1-hop, 2-hop, n-hop)
-  - [ ] `find_callers` & `find_callees`
-  - [ ] `trace_execution_flow` / `trace_api_route`
-  - [ ] `find_db_dependencies`
-  - [ ] `find_related_tests`
-  - [ ] `analyze_change_impact`
-- [ ] Implement **inbound stale-edge cleanup** when a file/symbol is modified or deleted
-- [ ] Benchmark 2-hop traversal latency on 500+ file project (target: ≤ 100ms)
+- [x] Create `src/graph/` directory structure
+- [x] Design normalized PostgreSQL graph schema (`graph_nodes`, `graph_edges` with indexes on `(repo_id, branch, source_id, edge_type)` and `(repo_id, branch, target_id, edge_type)`)
+- [x] Discover entities: `File`, `Function`, `Class`, `Method`, `Interface`, `Module`, `APIRoute`, `Service`, `DBTable`, `Config`, `Test`, `Doc`, `ExternalDep`
+- [x] Discover relationships using `ts-morph` + framework extractors:
+  - [x] `IMPORTS`, `EXPORTS`, `DEFINES`, `CALLS`, `USES`, `IMPLEMENTS`, `EXTENDS`, `TESTS`, `REFERENCES`
+  - [x] Express-specific: `ROUTES_TO` (route → middleware/controller)
+  - [x] DB/ORM-specific: `READS_FROM`, `WRITES_TO` (service/repo → table)
+- [x] Implement **cycle-safe recursive CTE traversal** (track `visited_ids[]` path array + `MAX_DEPTH` cap to prevent infinite loops on circular imports/recursion)
+- [x] Implement graph query functions:
+  - [x] `find_dependencies` & `find_dependents` (1-hop, 2-hop, n-hop)
+  - [x] `find_callers` & `find_callees`
+  - [x] `trace_execution_flow` / `trace_api_route`
+  - [x] `find_db_dependencies`
+  - [x] `find_related_tests`
+  - [x] `analyze_change_impact`
+- [x] Implement **inbound stale-edge cleanup** when a file/symbol is modified or deleted
+- [x] Benchmark 2-hop traversal latency on 500+ file project (target: ≤ 100ms)
 
 **Files/Modules Affected:**
 
@@ -241,10 +241,10 @@ src/
 
 **Acceptance Criteria:**
 
-- [ ] Cross-file `IMPORTS` and `CALLS` resolve accurately across `tsconfig` aliases and barrel exports
-- [ ] Circular imports never hang recursive CTE queries
-- [ ] 2-hop traversal completes in ≤ 100ms on a 500-file repo
-- [ ] Stale edges are cleanly removed when files change or are deleted
+- [x] Cross-file `IMPORTS` and `CALLS` resolve accurately across `tsconfig` aliases and barrel exports
+- [x] Circular imports never hang recursive CTE queries
+- [x] 2-hop traversal completes in ≤ 100ms on a 500-file repo
+- [x] Stale edges are cleanly removed when files change or are deleted
 
 ---
 

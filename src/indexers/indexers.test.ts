@@ -17,7 +17,12 @@ import {
   type SqlClient,
 } from "./incremental-indexer";
 import { countTokens } from "./token-counter";
-import { runPipeline, parseCliArgs } from "./pipeline";
+import {
+  runPipeline,
+  parseCliArgs,
+  ProgressReporter,
+  formatDuration,
+} from "./pipeline";
 
 const tempDirs: string[] = [];
 
@@ -1149,6 +1154,7 @@ describe("M1 unified pipeline", () => {
       embedBatch,
       similarity: () => 1,
     };
+    const logs: string[] = [];
 
     const result = await runPipeline({
       projects: [
@@ -1163,11 +1169,16 @@ describe("M1 unified pipeline", () => {
       db: mockDb,
       embed: true,
       embeddingProvider: provider,
-      log: () => undefined,
+      log: (message) => logs.push(message),
     });
 
     expect(embedBatch).toHaveBeenCalled();
     expect(result.projects[0].chunksEmbedded).toBeGreaterThan(0);
+    expect(logs).toContain("[mini-embed] scanning files...");
+    expect(logs.some((m) => m.includes("[mini-embed] chunking"))).toBe(true);
+    expect(logs.some((m) => m.includes("[mini-embed] embedding"))).toBe(true);
+    expect(logs).toContain("[mini-embed] storing changes...");
+    expect(logs).toContain("[mini-embed] building graph...");
     const insertedChunk = calls.find((c) =>
       c.sql.startsWith("INSERT INTO chunks"),
     );
@@ -1247,5 +1258,54 @@ describe("M1 unified pipeline", () => {
     });
     expect(() => parseCliArgs(["--unknown"])).toThrow(/Unknown option/);
     expect(() => parseCliArgs(["--repo"])).toThrow(/Missing value/);
+  });
+
+  it("reports throttled progress with ETA", () => {
+    const messages: string[] = [];
+    let now = 0;
+    const reporter = new ProgressReporter((message) => messages.push(message), {
+      prefix: "[demo] ",
+      now: () => now,
+      intervalMs: 2000,
+    });
+
+    reporter.start("embedding", 10, "chunks");
+    expect(messages).toEqual([
+      "[demo] embedding 0/10 chunks (0%) elapsed 00:00 Estimating...",
+    ]);
+
+    now = 4000;
+    reporter.tick(2);
+    expect(messages).toHaveLength(2);
+    expect(messages[1]).toBe(
+      "[demo] embedding 2/10 chunks (20%) elapsed 00:04 ETA 00:16",
+    );
+
+    now = 5000;
+    reporter.tick(3);
+    expect(messages).toHaveLength(3);
+    expect(messages[2]).toBe(
+      "[demo] embedding 3/10 chunks (30%) elapsed 00:05 ETA 00:11",
+    );
+
+    now = 5500;
+    reporter.tick(3);
+    expect(messages).toHaveLength(3);
+
+    now = 7000;
+    reporter.tick(3);
+    expect(messages).toHaveLength(4);
+
+    reporter.tick(10);
+    expect(messages[messages.length - 1]).toContain(
+      "embedding 10/10 chunks (100%)",
+    );
+    expect(messages[messages.length - 1]).toContain("ETA 00:00");
+  });
+
+  it("formats durations with optional hours", () => {
+    expect(formatDuration(0)).toBe("00:00");
+    expect(formatDuration(61000)).toBe("01:01");
+    expect(formatDuration(3661000)).toBe("1:01:01");
   });
 });

@@ -39,6 +39,10 @@ import {
 import { ensureRetrievalSchema } from "../retrieval/schema";
 import { GraphBuilder } from "../graph/graph-builder";
 import { ensureGraphSchema } from "../graph/schema";
+import {
+  analyzeProjectGraph,
+  type ProjectGraphAnalysis,
+} from "../graph/relationship-discovery";
 import { OllamaOpenAIEmbeddingProvider } from "../embeddings/ollama-openai-provider";
 import type { EmbeddingProvider } from "../embeddings/provider";
 
@@ -113,6 +117,91 @@ interface BuildContext {
   extractors: NonCodeExtractors;
   languageDetector: LanguageDetector;
   frameworkDetector: FrameworkDetector;
+}
+
+export function formatDuration(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const mm = String(minutes).padStart(2, "0");
+  const ss = String(seconds).padStart(2, "0");
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+export interface ProgressReporterOptions {
+  prefix?: string;
+  now?: () => number;
+  intervalMs?: number;
+}
+
+export class ProgressReporter {
+  private readonly log: (message: string) => void;
+  private readonly prefix: string;
+  private readonly now: () => number;
+  private readonly intervalMs: number;
+  private label = "";
+  private unit = "items";
+  private total = 0;
+  private done = 0;
+  private startedAt = 0;
+  private lastReportedAt = 0;
+  private lastPercent = -1;
+
+  constructor(
+    log: (message: string) => void,
+    options: ProgressReporterOptions = {},
+  ) {
+    this.log = log;
+    this.prefix = options.prefix ?? "";
+    this.now = options.now ?? Date.now;
+    this.intervalMs = options.intervalMs ?? 2000;
+  }
+
+  start(label: string, total: number, unit = "items"): void {
+    this.label = label;
+    this.unit = unit;
+    this.total = total;
+    this.done = 0;
+    this.startedAt = this.now();
+    this.lastReportedAt = this.startedAt;
+    this.lastPercent = -1;
+    this.report();
+  }
+
+  tick(done: number): void {
+    if (!this.label) return;
+    this.done = Math.min(Math.max(0, done), this.total);
+    this.report();
+  }
+
+  private report(): void {
+    const now = this.now();
+    const percent =
+      this.total > 0 ? Math.floor((this.done / this.total) * 100) : 0;
+    const shouldReport =
+      this.lastPercent < 0 ||
+      this.done >= this.total ||
+      percent >= this.lastPercent + 10 ||
+      now - this.lastReportedAt >= this.intervalMs;
+    if (!shouldReport) return;
+
+    this.lastReportedAt = now;
+    this.lastPercent = percent;
+    const elapsed = now - this.startedAt;
+    const etaMs =
+      this.done <= 0
+        ? null
+        : this.done >= this.total
+          ? 0
+          : Math.round((elapsed / this.done) * (this.total - this.done));
+    const eta =
+      etaMs === null ? "Estimating..." : `ETA ${formatDuration(etaMs)}`;
+    this.log(
+      `${this.prefix}${this.label} ${this.done}/${this.total} ${this.unit} ` +
+        `(${percent}%) elapsed ${formatDuration(elapsed)} ${eta}`,
+    );
+  }
 }
 
 function resolveProjects(options: PipelineOptions): ProjectEntry[] {
@@ -510,6 +599,7 @@ async function embedChangedChunks(
   provider: EmbeddingProvider | null,
   db: QueryableDb | null,
   log: (message: string) => void,
+  progress?: ProgressReporter,
 ): Promise<{ embedded: number; reused: number }> {
   const uniqueByHash = new Map<string, IndexableChunk[]>();
   for (const change of changes) {
@@ -573,6 +663,7 @@ async function embedChangedChunks(
   const pending = Array.from(uniqueByHash.values()).map((chunks) => chunks[0]);
   const batchSize = 32;
   let embedded = 0;
+  progress?.start("embedding", pending.length, "chunks");
   for (let i = 0; i < pending.length; i += batchSize) {
     const batch = pending.slice(i, i + batchSize);
     try {
@@ -592,6 +683,7 @@ async function embedChangedChunks(
         }
         embedded++;
       });
+      progress?.tick(Math.min(i + batchSize, pending.length));
     } catch (error) {
       log(
         `  ! Embedding batch failed (${(error as Error).message}); continuing without embeddings`,
@@ -625,6 +717,10 @@ export async function indexProject(
     customIgnorePatterns: project.excludePatterns,
   });
   const scanner = new FileScanner(discovery);
+  const progress = new ProgressReporter(options.log, {
+    prefix: `[${project.repoId}] `,
+  });
+  options.log(`[${project.repoId}] scanning files...`);
   const scannedFiles = await scanner.scanDirectory(
     rootPath,
     project.repoId,
@@ -672,10 +768,15 @@ export async function indexProject(
   };
 
   const chunksByFile = new Map<string, IndexableChunk[]>();
-  for (const relativePath of changedPaths) {
-    const file = scannedByPath.get(relativePath);
-    if (!file) continue;
-    chunksByFile.set(relativePath, await buildChunksForFile(file, context));
+  if (changedPaths.size > 0) {
+    progress.start("chunking", changedPaths.size, "files");
+    let processedFiles = 0;
+    for (const relativePath of changedPaths) {
+      const file = scannedByPath.get(relativePath);
+      if (!file) continue;
+      chunksByFile.set(relativePath, await buildChunksForFile(file, context));
+      progress.tick(++processedFiles);
+    }
   }
 
   const changes = indexer.detectChanges(
@@ -701,19 +802,40 @@ export async function indexProject(
       provider,
       options.db,
       options.log,
+      progress,
     );
     embedded = embeddingStats.embedded;
     reused = embeddingStats.reused;
   }
 
   if (!options.dryRun && options.db) {
+    options.log(`[${project.repoId}] storing changes...`);
     await indexer.applyChanges(changes, options.db);
   }
 
   let graphNodes = 0;
   let graphEdges = 0;
   if (!options.dryRun && options.db && options.graph !== false) {
-    const graphResult = await new GraphBuilder().applyChanges(
+    options.log(`[${project.repoId}] building graph...`);
+    let analysis: ProjectGraphAnalysis | undefined;
+    if (changes.length > 0) {
+      try {
+        analysis = await analyzeProjectGraph({
+          repoId: project.repoId,
+          branch,
+          rootPath,
+          files: scannedFiles.map((file) => ({
+            filePath: file.relativePath,
+            content: file.content,
+          })),
+        });
+      } catch (error) {
+        options.log(
+          `  ! Semantic graph analysis failed (${(error as Error).message}); using chunk-only graph`,
+        );
+      }
+    }
+    const graphResult = await new GraphBuilder(analysis).applyChanges(
       changes,
       options.db,
     );
