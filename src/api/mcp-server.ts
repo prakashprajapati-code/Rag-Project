@@ -8,6 +8,7 @@
  *   - list_projects
  *   - index_project
  *   - search_code
+ *   - vector_search
  *   - get_file
  *   - get_symbol
  *   - find_callers
@@ -163,6 +164,42 @@ export function createMcpServer(deps: McpDependencies): McpServer {
             results,
             total: results.length,
             configuration: useGraph ? "hybrid+graph" : "hybrid",
+          },
+        });
+      } catch (error) {
+        return toolError((error as Error).message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "vector_search",
+    {
+      title: "Vector search",
+      description: "Search indexed code using embedding vector similarity",
+      inputSchema: {
+        query: z.string().describe("Search query"),
+        repoId: z.string().optional().describe("Registered repoId to search"),
+        topK: z.number().int().positive().optional().describe("Max results"),
+      },
+    },
+    async ({ query, repoId, topK }) => {
+      if (!query) {
+        return toolError("Missing 'query' in request");
+      }
+      try {
+        const project = new ProjectResolver().resolve(repoId);
+        await deps.ensureEnginesInitialized();
+        const engine = deps.getRetrievalEngine();
+        const results =
+          (await engine?.vectorSearch(query, project.repoId, topK ?? 10)) || [];
+        return jsonResult({
+          success: true,
+          data: {
+            query,
+            results,
+            total: results.length,
+            configuration: "vector",
           },
         });
       } catch (error) {

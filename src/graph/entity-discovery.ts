@@ -37,7 +37,6 @@ export interface EntityDiscoveryOptions {
 function isExported(node: MorphNode): boolean {
   const candidate = node as MorphNode & {
     getModifiers?: () => MorphNode[];
-    getVariableStatement?: () => MorphNode | undefined;
   };
   const modifiers = candidate.getModifiers?.() ?? [];
   if (modifiers.some((m) => m.getKind() === SyntaxKind.ExportKeyword)) {
@@ -45,8 +44,10 @@ function isExported(node: MorphNode): boolean {
   }
   const parent = node.getParent();
   if (parent && MorphNode.isExportDeclaration(parent)) return true;
-  const statement = candidate.getVariableStatement?.();
-  if (statement) return isExported(statement);
+  if (MorphNode.isVariableDeclaration(node)) {
+    const statement = node.getVariableStatement();
+    if (statement) return isExported(statement);
+  }
   return false;
 }
 

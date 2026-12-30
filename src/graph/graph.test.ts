@@ -127,6 +127,36 @@ describe("M4 semantic relationship discovery", () => {
     ).toBe(true);
   });
 
+  it("discovers unexported functions with local variable statements", async () => {
+    const root = makeTempDir();
+    const content = [
+      "function hidden() {",
+      "  const value = 1;",
+      "  return value;",
+      "}",
+      "export function shown() {",
+      "  const value = 2;",
+      "  return value;",
+      "}",
+      "",
+    ].join("\n");
+
+    const analysis = await new RelationshipDiscovery({
+      repoId: "test-repo",
+      branch: "main",
+      rootPath: root,
+      files: [{ filePath: "src/sample.ts", content }],
+    }).analyze();
+
+    const nodes = analysis.getFileGraph("src/sample.ts").nodes;
+    expect(
+      nodes.find((node) => node.name === "hidden")?.metadata.exported,
+    ).toBe(false);
+    expect(nodes.find((node) => node.name === "shown")?.metadata.exported).toBe(
+      true,
+    );
+  });
+
   it("removes inbound edges when a modified file drops a node", async () => {
     const repoId = "r";
     const branch = "main";

@@ -104,6 +104,39 @@ describe("MCP server hybrid+graph and graph tools", () => {
     expect(hybridBody.data.configuration).toBe("hybrid");
   });
 
+  it("exposes vector_search and routes to engine.vectorSearch", async () => {
+    vi.spyOn(ProjectResolver.prototype, "resolve").mockReturnValue({
+      repoId: "test-repo",
+      rootPath: "/tmp/repo",
+      branch: "main",
+      autoIndexOnBoot: false,
+      excludePatterns: [],
+    });
+    const ensureEnginesInitialized = vi.fn().mockResolvedValue(undefined);
+    const engine = {
+      vectorSearch: vi.fn().mockResolvedValue([{ id: "vec-1" }]),
+    };
+    const client = await connect({
+      ensureEnginesInitialized,
+      getRetrievalEngine: () => engine,
+      runIndexingPipeline: vi.fn().mockResolvedValue(undefined),
+    });
+
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name)).toContain("vector_search");
+
+    const body = parseBody(
+      await client.callTool({
+        name: "vector_search",
+        arguments: { query: "auth", topK: 5 },
+      }),
+    );
+    expect(ensureEnginesInitialized).toHaveBeenCalled();
+    expect(engine.vectorSearch).toHaveBeenCalledWith("auth", "test-repo", 5);
+    expect(body.data.configuration).toBe("vector");
+    expect(body.data.results).toEqual([{ id: "vec-1" }]);
+  });
+
   it("exposes find_db_dependencies and trace_execution_flow through traversal", async () => {
     vi.spyOn(ProjectResolver.prototype, "resolve").mockReturnValue({
       repoId: "test-repo",
