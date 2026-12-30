@@ -27,6 +27,7 @@ export type SourceType =
   | "lexical"
   | "exact"
   | "fuzzy"
+  | "graph"
   | "file_path"
   | "api_route"
   | "db_table"

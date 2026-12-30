@@ -15,6 +15,8 @@
  *   - find_dependencies
  *   - find_dependents
  *   - trace_api_route
+ *   - trace_execution_flow
+ *   - find_db_dependencies
  *   - find_related_tests
  *   - analyze_change_impact
  */
@@ -115,31 +117,52 @@ export function createMcpServer(deps: McpDependencies): McpServer {
     "search_code",
     {
       title: "Search code",
-      description: "Search indexed code using hybrid retrieval",
+      description:
+        "Search indexed code using hybrid retrieval with bounded graph expansion",
       inputSchema: {
         query: z.string().describe("Search query"),
         repoId: z.string().optional().describe("Registered repoId to search"),
         topK: z.number().int().positive().optional().describe("Max results"),
+        includeGraph: z
+          .boolean()
+          .optional()
+          .describe("Include bounded graph expansion (default: true)"),
+        maxGraphHops: z
+          .number()
+          .int()
+          .min(1)
+          .max(2)
+          .optional()
+          .describe("Graph expansion hops (1-2, default 1)"),
       },
     },
-    async ({ query, repoId, topK }) => {
+    async ({ query, repoId, topK, includeGraph, maxGraphHops }) => {
       if (!query) {
         return toolError("Missing 'query' in request");
       }
       try {
         const project = new ProjectResolver().resolve(repoId);
         await deps.ensureEnginesInitialized();
-        const results =
-          (await deps
-            .getRetrievalEngine()
-            ?.hybridSearch(query, project.repoId, topK ?? 10)) || [];
+        const engine = deps.getRetrievalEngine();
+        const useGraph =
+          includeGraph !== false &&
+          typeof engine?.hybridWithGraphSearch === "function";
+        const results = useGraph
+          ? (await engine.hybridWithGraphSearch(
+              query,
+              project.repoId,
+              topK ?? 10,
+              { maxGraphHops },
+            )) || []
+          : (await engine?.hybridSearch(query, project.repoId, topK ?? 10)) ||
+            [];
         return jsonResult({
           success: true,
           data: {
             query,
             results,
             total: results.length,
-            configuration: "hybrid",
+            configuration: useGraph ? "hybrid+graph" : "hybrid",
           },
         });
       } catch (error) {
@@ -295,6 +318,17 @@ export function createMcpServer(deps: McpDependencies): McpServer {
                       project.branch,
                       maxHops ?? 3,
                     );
+          const detailIds = (result?.nodes ?? []).map(
+            (node: { id: string }) => node.id,
+          );
+          const details =
+            detailIds.length > 0
+              ? await traversal.getNodeDetails(
+                  project.repoId,
+                  project.branch,
+                  detailIds,
+                )
+              : [];
           return jsonResult({
             success: true,
             data: {
@@ -302,6 +336,7 @@ export function createMcpServer(deps: McpDependencies): McpServer {
               target,
               maxHops: maxHops ?? 3,
               result,
+              details,
             },
           });
         } catch (error) {
@@ -358,6 +393,86 @@ export function createMcpServer(deps: McpDependencies): McpServer {
           maxHops ?? 5,
         );
         return jsonResult({ success: true, data: { route, result } });
+      } catch (error) {
+        return toolError((error as Error).message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "trace_execution_flow",
+    {
+      title: "Trace execution flow",
+      description:
+        "Trace execution flow starting from a function, method, or route node",
+      inputSchema: {
+        target: z.string().describe("Symbol name, file path, or node id"),
+        repoId: z.string().optional().describe("Registered repoId"),
+        maxHops: z.number().int().positive().optional().describe("Max hops"),
+      },
+    },
+    async ({ target, repoId, maxHops }) => {
+      try {
+        const { traversal, project, targetIds } = await requireGraphTarget(
+          target,
+          repoId,
+        );
+        const result = await traversal.traceExecutionFlow(
+          targetIds[0],
+          project.repoId,
+          project.branch,
+          maxHops ?? 5,
+        );
+        const detailIds = (result?.nodes ?? []).map(
+          (node: { id: string }) => node.id,
+        );
+        const details = await traversal.getNodeDetails(
+          project.repoId,
+          project.branch,
+          detailIds,
+        );
+        return jsonResult({
+          success: true,
+          data: {
+            target,
+            maxHops: maxHops ?? 5,
+            result,
+            details,
+          },
+        });
+      } catch (error) {
+        return toolError((error as Error).message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "find_db_dependencies",
+    {
+      title: "Find DB dependencies",
+      description:
+        "Find code nodes and edges that read from or write to a database table",
+      inputSchema: {
+        tableName: z.string().describe("Database table name"),
+        repoId: z.string().optional().describe("Registered repoId"),
+      },
+    },
+    async ({ tableName, repoId }) => {
+      try {
+        if (!tableName) return toolError("Missing 'tableName'");
+        const project = new ProjectResolver().resolve(repoId);
+        const traversal = getGraphTraversal();
+        if (!traversal)
+          return toolError("Graph traversal engine not initialized");
+        const result = await traversal.findDbDependencies(
+          tableName,
+          project.repoId,
+          project.branch,
+        );
+        return jsonResult({
+          success: true,
+          data: { tableName, result },
+        });
       } catch (error) {
         return toolError((error as Error).message);
       }

@@ -16,6 +16,7 @@ import {
 } from "../retrieval/hybrid-engine";
 import { executeFtsSearch } from "../retrieval/postgres-fts";
 import { ProjectResolver } from "./project-resolver.service";
+import { GraphExpansionService } from "./graph-expansion.service";
 
 function toResult(
   hit: {
@@ -42,6 +43,7 @@ function toResult(
 
 export class RetrievalService {
   private resolver: ProjectResolver;
+  private graphExpansion: GraphExpansionService;
 
   constructor(
     private pool: Pool,
@@ -49,8 +51,10 @@ export class RetrievalService {
     private vectorStore: PostgresVectorStore,
     private config: HybridEngineConfig = {},
     resolver: ProjectResolver = new ProjectResolver(),
+    graphExpansion?: GraphExpansionService,
   ) {
     this.resolver = resolver;
+    this.graphExpansion = graphExpansion ?? new GraphExpansionService(pool);
   }
 
   async vectorSearch(
@@ -102,15 +106,23 @@ export class RetrievalService {
     topK: number = 10,
   ): Promise<HybridResult[]> {
     const project = this.resolver.resolve(repoId);
-    const embedding = await this.embeddingProvider.embed(query);
-    const vectorHits = await this.vectorStore.searchSimilar(embedding, topK, {
-      repoId: project.repoId,
-      branch: project.branch,
-    });
-    const vectorResults = vectorHits.map(({ chunk, similarity }) => ({
-      id: chunk.id as string,
-      score: similarity as number,
-    }));
+    let vectorResults: Array<{ id: string; score: number }> = [];
+    try {
+      const embedding = await this.embeddingProvider.embed(query);
+      const vectorHits = await this.vectorStore.searchSimilar(embedding, topK, {
+        repoId: project.repoId,
+        branch: project.branch,
+      });
+      vectorResults = vectorHits.map(({ chunk, similarity }) => ({
+        id: chunk.id as string,
+        score: similarity as number,
+      }));
+    } catch (error) {
+      console.warn(
+        "Vector search unavailable; continuing with lexical/exact retrieval:",
+        error instanceof Error ? error.message : error,
+      );
+    }
     const engine = createHybridEngine(this.pool, {
       ...this.config,
       limit: topK,
@@ -128,7 +140,46 @@ export class RetrievalService {
     query: string,
     repoId?: string,
     topK: number = 10,
+    options: { maxGraphHops?: number } = {},
   ): Promise<HybridResult[]> {
-    return this.hybridSearch(query, repoId, topK);
+    const project = this.resolver.resolve(repoId);
+    const seeds = await this.hybridSearch(query, project.repoId, topK);
+    if (seeds.length === 0) return [];
+
+    let graphResults: HybridResult[] = [];
+    try {
+      graphResults = await this.graphExpansion.expand(
+        seeds,
+        project.repoId,
+        project.branch,
+        { maxGraphHops: options.maxGraphHops },
+      );
+    } catch (error) {
+      console.warn(
+        "Graph expansion failed; returning hybrid results:",
+        error instanceof Error ? error.message : error,
+      );
+      return seeds;
+    }
+
+    const merged = new Map<string, HybridResult>();
+    for (const result of [...seeds, ...graphResults]) {
+      const existing = merged.get(result.id);
+      if (!existing) {
+        merged.set(result.id, {
+          ...result,
+          source: [...result.source],
+        });
+        continue;
+      }
+      existing.score = Math.max(existing.score, result.score);
+      existing.source = Array.from(
+        new Set([...existing.source, ...result.source]),
+      );
+    }
+
+    return Array.from(merged.values())
+      .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+      .slice(0, topK);
   }
 }

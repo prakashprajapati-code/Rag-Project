@@ -6,7 +6,7 @@ import { RelationshipDiscovery } from "./relationship-discovery";
 import { GraphBuilder } from "./graph-builder";
 import { DbOperationExtractor } from "./framework-edges";
 import type { IndexChange } from "../indexers/incremental-indexer";
-import { buildTraversalQuery } from "./traversal";
+import { buildTraversalQuery, GraphTraversal } from "./traversal";
 
 const tempDirs: string[] = [];
 
@@ -174,6 +174,51 @@ describe("M4 semantic relationship discovery", () => {
     expect(insert).toContainEqual(
       expect.objectContaining({ table: "logs", operation: "write" }),
     );
+  });
+
+  it("returns node line ranges and metadata from getNodeDetails", async () => {
+    const calls: Array<{ sql: string; params: unknown[] }> = [];
+    const db = {
+      query: async (sql: string, params: unknown[] = []) => {
+        calls.push({ sql, params });
+        return {
+          rows: [
+            {
+              id: "node_1",
+              node_type: "Function",
+              name: "getUser",
+              file_path: "src/user.ts",
+              symbol_name: "getUser",
+              line_start: 10,
+              line_end: 24,
+              metadata: { exported: true },
+            },
+          ],
+          rowCount: 1,
+        };
+      },
+    };
+
+    const details = await new GraphTraversal(db).getNodeDetails(
+      "repo",
+      "main",
+      ["node_1"],
+    );
+
+    expect(details).toEqual([
+      {
+        id: "node_1",
+        node_type: "Function",
+        name: "getUser",
+        file_path: "src/user.ts",
+        symbol_name: "getUser",
+        line_start: 10,
+        line_end: 24,
+        metadata: { exported: true },
+      },
+    ]);
+    expect(calls[0].sql).toContain("line_start, line_end, metadata");
+    expect(calls[0].params).toEqual(["repo", "main", ["node_1"]]);
   });
 
   it("exposes cycle-safe recursive CTE SQL with repo scoping and max depth", () => {

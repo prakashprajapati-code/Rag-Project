@@ -62,6 +62,9 @@ export interface GraphNodeDetails {
   name: string;
   file_path: string | null;
   symbol_name: string | null;
+  line_start: number | null;
+  line_end: number | null;
+  metadata: Record<string, unknown>;
 }
 
 const MAX_DEPTH_LIMIT = 20;
@@ -365,13 +368,17 @@ export class GraphTraversal {
   ): Promise<GraphNodeDetails[]> {
     if (ids.length === 0) return [];
     const result = await this.db.query(
-      `SELECT id, node_type, name, file_path, symbol_name
+      `SELECT id, node_type, name, file_path, symbol_name,
+              line_start, line_end, metadata
        FROM graph_nodes
        WHERE repo_id = $1 AND branch = $2 AND id = ANY($3::text[])
        ORDER BY node_type, name`,
       [repoId, branch, ids],
     );
-    return toRows<GraphNodeDetails>(result);
+    return toRows<GraphNodeDetails>(result).map((row) => ({
+      ...row,
+      metadata: row.metadata ?? {},
+    }));
   }
 
   /**

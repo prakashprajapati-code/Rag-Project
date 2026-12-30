@@ -25,6 +25,7 @@ export interface ChunkMetadata {
     | "lexical"
     | "exact"
     | "fuzzy"
+    | "graph"
     | "file_path"
     | "api_route"
     | "db_table"
