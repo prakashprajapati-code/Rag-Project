@@ -38,11 +38,14 @@ function embeddingToString(embedding: number[]): string {
   return JSON.stringify(embedding);
 }
 
-function stringToEmbedding(embeddingStr: string): number[] {
+function stringToEmbedding(embeddingStr: string | null): number[] | null {
+  if (embeddingStr == null) return null;
   try {
-    return JSON.parse(embeddingStr);
+    const parsed: unknown = JSON.parse(embeddingStr);
+    if (!Array.isArray(parsed)) return null;
+    return parsed as number[];
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -52,8 +55,11 @@ function stringToEmbedding(embeddingStr: string): number[] {
 export class PostgresVectorStore {
   private pool: Pool;
 
-  constructor(connectionString: string) {
-    this.pool = new Pool({ connectionString });
+  constructor(connectionStringOrPool: string | Pool) {
+    this.pool =
+      typeof connectionStringOrPool === "string"
+        ? new Pool({ connectionString: connectionStringOrPool })
+        : connectionStringOrPool;
   }
 
   async upsertChunk(
@@ -135,7 +141,8 @@ export class PostgresVectorStore {
     const client = await this.pool.connect();
     try {
       let query = "SELECT * FROM chunks";
-      const conditions: string[] = [];
+      // Vector search only considers chunks that have a stored embedding.
+      const conditions: string[] = ["embedding IS NOT NULL"];
       const values: any[] = [];
       let paramCount = 0;
 
@@ -167,10 +174,19 @@ export class PostgresVectorStore {
       const result = await client.query(query, values);
       const chunks = result.rows;
 
-      const results = chunks.map((chunk: any) => {
+      // Skip rows whose stored embedding is missing, invalid, or has a
+      // dimension that does not match the query embedding.
+      const results = chunks.flatMap((chunk: any) => {
         const stored = stringToEmbedding(chunk.embedding);
+        if (
+          !stored ||
+          stored.length === 0 ||
+          stored.length !== queryEmbedding.length
+        ) {
+          return [];
+        }
         const similarity = computeSimilarity(queryEmbedding, stored);
-        return { chunk, similarity };
+        return [{ chunk, similarity }];
       });
 
       results.sort((a: any, b: any) => b.similarity - a.similarity);

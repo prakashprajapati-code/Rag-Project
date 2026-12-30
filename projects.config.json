@@ -6,6 +6,13 @@
       "branch": "development",
       "autoIndexOnBoot": true,
       "excludePatterns": []
+    },
+    {
+      "repoId": "AI-Rag-project",
+      "rootPath": "/home/naarvee/projects/test_project/Ai-Rag",
+      "branch": "main",
+      "autoIndexOnBoot": true,
+      "excludePatterns": []
     }
   ]
 }
